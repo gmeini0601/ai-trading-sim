@@ -320,9 +320,9 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.1.1"
+        assert h["version"] == "1.1.2"
 
-        static_resp = client.get("/static/app.js?v=1.1.1")
+        static_resp = client.get("/static/app.js?v=1.1.2")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 
@@ -340,3 +340,60 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         close_r = client.post("/api/positions/1/close")
         assert close_r.status_code == 200
         assert close_r.json()["close_reason"] == "MANUAL_CLOSE"
+
+
+def test_model_accurate_gemini_cost_and_migration(tmp_path: Path):
+    # Flash 3.8: $0.75 / 1M in, $3.75 / 1M out
+    usd_flash, eur_flash = calculate_gemini_cost(
+        1_000_000, 1_000_000, 0, 2_000_000, 1.0, model_id="gemini-3.8-flash"
+    )
+    assert usd_flash == 4.50 and eur_flash == 4.50
+
+    # Hydrogen: $1.50 / 1M in, $7.50 / 1M out
+    usd_hydro, _ = calculate_gemini_cost(
+        1_000_000, 1_000_000, 0, 2_000_000, 1.0, model_id="gemini-4-hydrogen"
+    )
+    assert usd_hydro == 9.00
+
+    # Pro 3.1 (<=200k input): $2.00 / 1M in, $12.00 / 1M out
+    usd_pro_std, _ = calculate_gemini_cost(
+        100_000, 100_000, 0, 200_000, 1.0, model_id="gemini-3.1-pro-preview"
+    )
+    assert usd_pro_std == 1.40
+
+    # Pro 3.1 (>200k input): $4.00 / 1M in, $18.00 / 1M out
+    usd_pro_long, _ = calculate_gemini_cost(
+        1_000_000, 1_000_000, 0, 2_000_000, 1.0, model_id="gemini-3.1-pro-preview"
+    )
+    assert usd_pro_long == 22.00
+
+    # Cached input discount ($0.075 / 1M on Flash 3.8)
+    usd_cached, _ = calculate_gemini_cost(
+        1_000_000, 0, 0, 1_000_000, 1.0, model_id="gemini-3.8-flash", cached_tokens=800_000
+    )
+    assert usd_cached == pytest.approx(0.21, rel=1e-4)
+
+    # DB migration should recalculate legacy Pro-priced gemini-3.8-flash rows once
+    db_path = tmp_path / "recalc.db"
+    db1 = Database(db_path)
+    db1.execute("DELETE FROM bot_state WHERE key = 'cost_recalc_v112'")
+    db1.execute(
+        """
+        INSERT INTO ai_cycles (
+            timestamp, trigger_source, status, model_used, input_tokens, output_tokens, thinking_tokens,
+            cost_usd, cost_eur
+        ) VALUES ('2026-12-10T04:00:00+00:00', 'SCHEDULED', 'COMPLETED', 'gemini-3.8-flash',
+                  10000, 500, 1500, 0.044, 0.04044)
+        """
+    )
+    db1.close()
+
+    db2 = Database(db_path)
+    row = db2.query_one("SELECT cost_usd, cost_eur FROM ai_cycles WHERE id = 1")
+    assert row is not None
+    # Expected Flash cost: (10000*0.75 + 2000*3.75) / 1M = 0.015 USD -> ~0.013787 EUR
+    assert row["cost_usd"] == pytest.approx(0.015, rel=1e-3)
+    assert row["cost_eur"] < 0.02
+    assert db2.get_state("cost_recalc_v112") == "done"
+    db2.close()
+

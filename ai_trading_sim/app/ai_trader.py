@@ -45,38 +45,91 @@ class DailyReviewOutput(BaseModel):
     rating_score: int = Field(ge=1, le=10, description="Qualitätsbewertung des heutigen Tradings (1-10).")
 
 
+def resolve_gemini_token_rates(model_id: str, input_tokens: int = 0) -> tuple[float, float, float]:
+    """Return (input_rate, output_rate, cached_input_rate) in USD per 1M tokens for the given Gemini model."""
+    m = (model_id or "").strip().lower()
+
+    if "flash-lite" in m or "lite" in m:
+        if "2.0" in m or "2.5" in m:
+            return 0.10, 0.40, 0.01
+        if "3.1" in m:
+            return 0.25, 1.50, 0.025
+        return 0.30, 2.50, 0.03
+
+    if "hydrogen" in m:
+        return 1.50, 7.50, 0.075
+    if "neon" in m:
+        return 3.00, 15.00, 0.15
+    if "argon" in m or "carbon" in m:
+        return 4.00, 20.00, 0.20
+
+    if "flash" in m:
+        if "2.0" in m:
+            return 0.10, 0.40, 0.025
+        if "2.5" in m:
+            return 0.30, 2.50, 0.03
+        if "3.5" in m:
+            return 1.50, 9.00, 0.15
+        return 0.75, 3.75, 0.075
+
+    if input_tokens > 200_000:
+        return 4.00, 18.00, 0.40
+    return 2.00, 12.00, 0.20
+
+
 def calculate_gemini_cost(
     input_tokens: int,
     output_tokens: int,
     thinking_tokens: int,
     total_tokens: int,
     eurusd_rate: float,
+    model_id: str = "",
+    cached_tokens: int = 0,
 ) -> tuple[float, float]:
-    billed_output = max(output_tokens + thinking_tokens, max(0, total_tokens - input_tokens))
-    if input_tokens > 200_000:
-        in_rate, out_rate = 4.00, 18.00
-    else:
-        in_rate, out_rate = 2.00, 12.00
+    in_rate, out_rate, cache_rate = resolve_gemini_token_rates(model_id, input_tokens)
+    safe_in = max(0, int(input_tokens or 0))
+    safe_cached = max(0, min(int(cached_tokens or 0), safe_in))
+    uncached_input = safe_in - safe_cached
+    billed_output = max(
+        max(0, int(output_tokens or 0)) + max(0, int(thinking_tokens or 0)),
+        max(0, int(total_tokens or 0) - safe_in),
+    )
 
-    cost_usd = (input_tokens * in_rate + billed_output * out_rate) / 1_000_000.0
+    cost_usd = (
+        uncached_input * in_rate
+        + safe_cached * cache_rate
+        + billed_output * out_rate
+    ) / 1_000_000.0
     fx = eurusd_rate if eurusd_rate and 0.5 < eurusd_rate < 2.5 else 1.08
     cost_eur = cost_usd / fx
     return round(cost_usd, 6), round(cost_eur, 6)
 
 
-def extract_usage_metrics(response: Any, eurusd_rate: float) -> dict[str, Any]:
+def extract_usage_metrics(
+    response: Any,
+    eurusd_rate: float,
+    model_id: str = "",
+) -> dict[str, Any]:
     usage = getattr(response, "usage_metadata", None)
     input_tokens = int(getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
     output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
     thinking_tokens = int(getattr(usage, "thoughts_token_count", 0) or 0) if usage else 0
+    cached_tokens = int(getattr(usage, "cached_content_token_count", 0) or 0) if usage else 0
     total_tokens = int(getattr(usage, "total_token_count", 0) or 0) if usage else 0
     cost_usd, cost_eur = calculate_gemini_cost(
-        input_tokens, output_tokens, thinking_tokens, total_tokens, eurusd_rate
+        input_tokens,
+        output_tokens,
+        thinking_tokens,
+        total_tokens,
+        eurusd_rate,
+        model_id=model_id,
+        cached_tokens=cached_tokens,
     )
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "thinking_tokens": thinking_tokens,
+        "cached_tokens": cached_tokens,
         "total_tokens": total_tokens,
         "cost_usd": cost_usd,
         "cost_eur": cost_eur,
@@ -267,7 +320,7 @@ class AITrader:
             list[AIOrderDecision],
         )
         decisions = parsed if isinstance(parsed, list) else []
-        usage = extract_usage_metrics(resp, eurusd_rate)
+        usage = extract_usage_metrics(resp, eurusd_rate, model_id=model_used)
         return {
             "decisions": decisions,
             "model_used": model_used,
@@ -331,7 +384,7 @@ class AITrader:
             json.dumps(user_payload, ensure_ascii=False),
             DailyReviewOutput,
         )
-        usage = extract_usage_metrics(resp, eurusd_rate)
+        usage = extract_usage_metrics(resp, eurusd_rate, model_id=model_used)
         return {
             "review": parsed,
             "model_used": model_used,

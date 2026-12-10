@@ -207,6 +207,46 @@ class Database:
                     "UPDATE positions SET peak_favorable_price = current_price WHERE peak_favorable_price IS NULL"
                 )
 
+            done_row = self._conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'cost_recalc_v112'"
+            ).fetchone()
+            if done_row is None:
+                from app.ai_trader import calculate_gemini_cost
+
+                cycle_rows = self._conn.execute(
+                    """
+                    SELECT id, model_used, input_tokens, output_tokens, thinking_tokens, cost_usd, cost_eur
+                    FROM ai_cycles
+                    WHERE input_tokens > 0 OR output_tokens > 0 OR thinking_tokens > 0
+                    """
+                ).fetchall()
+                now_iso = utc_now_iso()
+                with self.transaction() as conn:
+                    for r in cycle_rows:
+                        old_usd = float(r["cost_usd"] or 0.0)
+                        old_eur = float(r["cost_eur"] or 0.0)
+                        fx = (old_usd / old_eur) if (old_usd > 0 and old_eur > 0) else 1.088
+                        new_usd, new_eur = calculate_gemini_cost(
+                            int(r["input_tokens"] or 0),
+                            int(r["output_tokens"] or 0),
+                            int(r["thinking_tokens"] or 0),
+                            0,
+                            fx,
+                            model_id=str(r["model_used"] or ""),
+                        )
+                        conn.execute(
+                            "UPDATE ai_cycles SET cost_usd = ?, cost_eur = ? WHERE id = ?",
+                            (new_usd, new_eur, r["id"]),
+                        )
+                    conn.execute(
+                        """
+                        INSERT INTO bot_state (key, value, updated_at)
+                        VALUES ('cost_recalc_v112', 'done', ?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                        """,
+                        (now_iso,),
+                    )
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock:

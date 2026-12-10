@@ -187,6 +187,10 @@
     $("guard-trailing").textContent = `Trailing-Stop: ${sys.trailing_stop_enabled ? "Aktiv" : "Aus"}`;
     $("guard-cluster").textContent = `Klumpen-Limit: ${sys.max_same_class_positions || 2}`;
     $("guard-earnings").textContent = `Earnings-Schutz: ${sys.earnings_blackout_hours ?? 48}h`;
+    const xGuard = $("guard-xsocial");
+    if (xGuard) {
+      xGuard.textContent = `X-Social: ${sys.x_social_enabled ? "Aktiv" : "Aus"}`;
+    }
     $("guard-ha").textContent = `HA-Sensoren: ${sys.ha_bridge_connected ? "Verbunden" : "Lokal"}`;
   }
 
@@ -725,14 +729,20 @@
 
     el.innerHTML = items
       .map((n) => {
+        const src = String(n.source || "");
+        const isX = src.startsWith("[X-SOCIAL |");
+        const sourceBadge = isX
+          ? `<span class="x-social-badge">${escapeHtml(src)}</span>`
+          : `<span class="press-news-badge">${escapeHtml(src)}</span>`;
+        const rowCls = isX ? "p-3.5 text-xs x-social-row" : "p-3.5 text-xs";
         const tags = (n.matched_assets || []).slice(0, 5).map((a) => `<span class="meta-chip text-[10px]">${escapeHtml(a)}</span>`).join(" ");
         return `
-          <div class="p-3.5 text-xs">
+          <div class="${rowCls}">
             <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-              <span>${escapeHtml(n.source)}</span>
-              <span>${fmtDate(n.first_seen_at)}</span>
+              <span>${sourceBadge}</span>
+              <span class="mono-num">${fmtDate(n.published_at || n.first_seen_at)}</span>
             </div>
-            <a href="${escapeHtml(n.url || "#")}" target="_blank" rel="noopener noreferrer" class="mt-1 block font-medium text-slate-200 hover:text-emerald-400">
+            <a href="${escapeHtml(n.url || "#")}" target="_blank" rel="noopener noreferrer" class="mt-1.5 block font-medium text-slate-200 hover:text-emerald-400">
               ${escapeHtml(n.title)}
             </a>
             <div class="mt-1.5 flex flex-wrap gap-1">${tags}</div>

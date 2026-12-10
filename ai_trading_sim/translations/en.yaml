@@ -53,6 +53,15 @@ configuration:
   earnings_blackout_hours:
     name: "Earnings Blackout (Hours before Earnings)"
     description: "Blocks new equity entries within N hours before earnings (0 = disabled, default: 48h)."
+  x_bearer_token:
+    name: "X (Twitter) Bearer Token (Optional)"
+    description: "Optional X API v2 Bearer Token for batched social signal polling. Never hardcoded."
+  x_accounts:
+    name: "X (Twitter) Accounts (comma-separated)"
+    description: "Handles polled in a single batched X API v2 request (without @)."
+  x_poll_interval_minutes:
+    name: "X Poll Interval (Minutes)"
+    description: "Minimum interval between X API v2 requests to save quota (10–120 min, default: 20)."
   log_level:
     name: "Log Level"
     description: "Logging verbosity."

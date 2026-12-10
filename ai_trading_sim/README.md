@@ -13,11 +13,12 @@ Vollautomatisches KI-Paper-Trading-System in Python mit **10.000 USD virtuellem 
   - Max. 20 % des Gesamtkapitals als Margin pro Trade
   - Max. 5 gleichzeitig offene Positionen
   - Hebel-Limits: Krypto max. 3x, Aktien/Edelmetalle/Indizes max. 5x
-  - Pflicht-Stop-Loss & Take-Profit (60s-Monitor prüft Live-Kurse auf SL, TP & Liquidation)
+  - Pflicht-Stop-Loss & Take-Profit (60s-Monitor prüft Live-Kurse auf SL, TP, Trailing-Stop & Liquidation)
   - 0,10 % Gebühr + 0,02 % Slippage bei Eröffnung und Schließung
   - Tages-Notbremse (Circuit Breaker) bei > 5 % Tagesverlust bis 00:00 UTC
   - Konfigurierbares API-Kostenlimit in EUR/Tag (Standard: 1,50 €/Tag)
-- **Home Assistant Ingress Dashboard (Port 8099):** Dunkle Weboberfläche mit Kapitalkurve (Bot vs. Buy-&-Hold `SPY` vs. `BTC`), aufklappbaren KI-Begründungen, Analyse nach Asset-Klasse / Long vs. Short sowie CSV/JSON-Export.
+- **Optionale X-(Twitter)-Social-Signale (`x_bearer_token`):** Gebündelter 1-Request-Abruf per X API v2 (`/2/tweets/search/recent`) mit `since_id`-Persistenz (`bot_state`), SHA-256-Deduplizierung, direktem Account-Mapping und `[X-SOCIAL | @username]`-Tagging (nur als Katalysator/Frühwarnsignal neben technischer Bestätigung).
+- **Home Assistant Ingress Dashboard (Port 8099):** Hell/Dunkel-Weboberfläche mit Kapitalkurve (Bot vs. Buy-&-Hold `SPY` vs. `BTC`), aufklappbaren KI-Begründungen, 1h-Chart-Modal, Analyse nach Asset-Klasse / Long vs. Short sowie CSV/JSON-Export.
 
 ## Installation auf Home Assistant OS (Raspberry Pi 5)
 

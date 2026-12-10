@@ -463,3 +463,45 @@ html.light .alert-banner.alert-danger {
   border: 1px solid var(--border-strong);
   box-shadow: 0 16px 32px rgba(0, 0, 0, 0.35);
 }
+
+.x-social-row {
+  border-left: 3px solid #38bdf8;
+  background: rgba(14, 165, 233, 0.06);
+}
+
+html.light .x-social-row {
+  border-left: 3px solid #0284c7;
+  background: rgba(14, 165, 233, 0.07);
+}
+
+.x-social-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.14rem 0.52rem;
+  border-radius: 9999px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgba(56, 189, 248, 0.15);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+html.light .x-social-badge {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0369a1;
+  border: 1px solid rgba(2, 132, 199, 0.35);
+}
+
+.press-news-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.45rem;
+  border-radius: 0.35rem;
+  font-size: 0.69rem;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.10);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}

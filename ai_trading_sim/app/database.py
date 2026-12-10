@@ -302,6 +302,20 @@ class Database:
                 (key, val_str, now),
             )
 
+    def get_x_since_id(self) -> str | None:
+        val = (self.get_state("x_last_since_id", "") or "").strip()
+        return val or None
+
+    def set_x_since_id(self, tweet_id: str) -> None:
+        clean = str(tweet_id or "").strip()
+        if not clean:
+            return
+        current = self.get_x_since_id()
+        if current and current.isdigit() and clean.isdigit():
+            if int(clean) <= int(current):
+                return
+        self.set_state("x_last_since_id", clean)
+
     def ensure_initial_state(self, initial_capital_usd: float) -> None:
         now = utc_now_iso()
         today_utc = datetime.now(timezone.utc).date().isoformat()

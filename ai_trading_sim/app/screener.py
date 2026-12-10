@@ -29,6 +29,12 @@ def build_shortlist(
         is_open: bool,
     ) -> dict[str, Any]:
         news_items = unseen_news_by_asset.get(sym, [])[:3]
+        formatted_news: list[str] = []
+        for n in news_items:
+            src = str(n.get("source") or "").strip()
+            title = str(n.get("title") or "").strip()
+            prefix = src if src.startswith("[") else f"[{src}]"
+            formatted_news.append(f"{prefix} {title}" if prefix else title)
         return {
             "asset": sym,
             "name": snap.get("name", sym),
@@ -48,7 +54,7 @@ def build_shortlist(
             "change_1h_pct": snap.get("change_1h_pct"),
             "change_24h_pct": snap.get("change_24h_pct"),
             "timeframes": snap.get("timeframes", {}),
-            "news": [f"[{n['source']}] {n['title']}" for n in news_items],
+            "news": formatted_news,
         }
 
     for sym, snap in snapshots.items():
@@ -78,6 +84,13 @@ def build_shortlist(
         news_list = unseen_news_by_asset.get(sym, [])
         if news_list:
             triggers.append(f"NEUE_NEWS({len(news_list)})")
+            x_tags = [
+                str(n.get("source", "")).strip()
+                for n in news_list
+                if str(n.get("source", "")).strip().startswith("[X-SOCIAL |")
+            ]
+            if x_tags:
+                triggers.append(x_tags[0])
             score += 3.0 + min(len(news_list), 3) * 0.25
 
         vol_1h = tf_1h.get("volume_ratio")

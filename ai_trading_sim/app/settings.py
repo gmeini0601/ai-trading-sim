@@ -10,6 +10,12 @@ from typing import Any
 from dotenv import load_dotenv
 
 
+DEFAULT_X_ACCOUNTS = (
+    "WatcherGuru,tier10k,unusual_whales,DeItaone,whale_alert,"
+    "lookonchain,elonmusk,saylor,VitalikButerin,brian_armstrong"
+)
+
+
 @dataclass
 class Settings:
     gemini_api_key: str
@@ -33,6 +39,9 @@ class Settings:
     log_level: str
     data_dir: Path
     options_source: str
+    x_bearer_token: str = ""
+    x_accounts: str = DEFAULT_X_ACCOUNTS
+    x_poll_interval_minutes: int = 20
 
 
 def _resolve_data_dir() -> Path:
@@ -183,6 +192,17 @@ def load_settings() -> Settings:
         earnings_blackout_hours=max(
             0,
             min(168, _pick(options, "earnings_blackout_hours", "EARNINGS_BLACKOUT_HOURS", 48, int)),
+        ),
+        x_bearer_token=str(
+            _pick(options, "x_bearer_token", "X_BEARER_TOKEN", "", str)
+        ).strip(),
+        x_accounts=str(
+            _pick(options, "x_accounts", "X_ACCOUNTS", DEFAULT_X_ACCOUNTS, str)
+        ).strip()
+        or DEFAULT_X_ACCOUNTS,
+        x_poll_interval_minutes=max(
+            10,
+            min(120, _pick(options, "x_poll_interval_minutes", "X_POLL_INTERVAL_MINUTES", 20, int)),
         ),
         log_level=log_level,
         data_dir=data_dir,

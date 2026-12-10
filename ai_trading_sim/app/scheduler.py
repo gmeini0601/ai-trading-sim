@@ -468,6 +468,26 @@ class TradingScheduler:
             "SELECT id, status, rejected_orders_json FROM ai_cycles WHERE substr(timestamp, 1, 10) = ?",
             (today_utc,),
         )
+        x_rows_today = self.db.query_all(
+            "SELECT source, title, matched_assets_json, first_seen_at "
+            "FROM seen_news WHERE substr(first_seen_at, 1, 10) = ? AND source LIKE '[X-SOCIAL |%' "
+            "ORDER BY first_seen_at DESC LIMIT 30",
+            (today_utc,),
+        )
+        x_signals_today: list[dict[str, Any]] = []
+        for xr in x_rows_today:
+            try:
+                assets = json.loads(xr.get("matched_assets_json") or "[]")
+            except Exception:
+                assets = []
+            x_signals_today.append(
+                {
+                    "source": xr["source"],
+                    "text": xr["title"],
+                    "assets": assets,
+                    "seen_at": xr["first_seen_at"],
+                }
+            )
         open_positions = self.db.get_open_positions()
         summary = self.engine.get_portfolio_summary()
 
@@ -484,6 +504,7 @@ class TradingScheduler:
                 open_positions=open_positions,
                 cycles_today=cycles_today,
                 eurusd_rate=self.market_data.last_eurusd_rate,
+                x_signals_today=x_signals_today,
             )
             payload = review_res["review"]
             usage = review_res["usage"]

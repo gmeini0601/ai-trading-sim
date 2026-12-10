@@ -320,14 +320,15 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.1.2"
+        assert h["version"] == "1.2.0"
 
-        static_resp = client.get("/static/app.js?v=1.1.2")
+        static_resp = client.get("/static/app.js?v=1.2.0")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 
         dash = client.get("/api/dashboard").json()
         assert "macro_regime" in dash
+        assert "x_social_enabled" in dash["system"]
 
         ch = client.get("/api/chart/BTC/USDT").json()
         assert ch["asset"] == "BTC/USDT"
@@ -396,4 +397,163 @@ def test_model_accurate_gemini_cost_and_migration(tmp_path: Path):
     assert row["cost_eur"] < 0.02
     assert db2.get_state("cost_recalc_v112") == "done"
     db2.close()
+
+
+@pytest.mark.asyncio
+async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.news import build_x_search_query, parse_x_accounts
+
+    captured_requests: list[tuple[str, dict[str, str], str]] = []
+    call_round = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if url_str.startswith("https://api.x.com/2/tweets/search/recent"):
+            call_round["n"] += 1
+            captured_requests.append(
+                (
+                    url_str,
+                    dict(request.url.params.items()),
+                    request.headers.get("authorization", ""),
+                )
+            )
+            if call_round["n"] == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "id": "1900000000000000101",
+                                "author_id": "1",
+                                "text": "To the moon!",
+                                "created_at": "2026-12-10T06:00:00Z",
+                            },
+                            {
+                                "id": "1900000000000000250",
+                                "author_id": "2",
+                                "text": "JUST IN: NVIDIA announces next-gen AI cluster $NVDA",
+                                "created_at": "2026-12-10T06:05:00Z",
+                            },
+                            {
+                                "id": "1900000000000000180",
+                                "author_id": "3",
+                                "text": "21 million fixed cap remains unchanged.",
+                                "created_at": "2026-12-10T06:02:00Z",
+                            },
+                            {
+                                "id": "1900000000000000190",
+                                "author_id": "4",
+                                "text": "Rollup gas compression roadmap update.",
+                                "created_at": "2026-12-10T06:03:00Z",
+                            },
+                            {
+                                "id": "1900000000000000195",
+                                "author_id": "5",
+                                "text": "Building crypto infrastructure globally.",
+                                "created_at": "2026-12-10T06:04:00Z",
+                            },
+                        ],
+                        "includes": {
+                            "users": [
+                                {"id": "1", "username": "elonmusk"},
+                                {"id": "2", "username": "WatcherGuru"},
+                                {"id": "3", "username": "saylor"},
+                                {"id": "4", "username": "VitalikButerin"},
+                                {"id": "5", "username": "brian_armstrong"},
+                            ]
+                        },
+                        "meta": {"newest_id": "1900000000000000250", "result_count": 5},
+                    },
+                )
+            # Round 2: returns duplicate text with higher tweet id to verify since_id + SHA-256 dedup
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "1900000000000000300",
+                            "author_id": "1",
+                            "text": "To the moon!",
+                            "created_at": "2026-12-10T06:25:00Z",
+                        }
+                    ],
+                    "includes": {"users": [{"id": "1", "username": "elonmusk"}]},
+                    "meta": {"newest_id": "1900000000000000300", "result_count": 1},
+                },
+            )
+        return httpx.Response(404)
+
+    settings = _make_settings(tmp_path)
+    settings.x_bearer_token = "test-x-bearer-secret"
+    settings.x_poll_interval_minutes = 20
+
+    accounts = parse_x_accounts(settings.x_accounts)
+    assert len(accounts) == 10
+    q = build_x_search_query(accounts)
+    assert q.startswith("(from:WatcherGuru OR ")
+    assert q.endswith("-is:retweet -is:reply")
+
+    db = Database(tmp_path / "x_social.db")
+    agg = NewsAggregator(db, settings)
+
+    # Bypass external RSS calls in this isolated unit test; route AsyncClient through MockTransport
+    async def _empty_rss(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(agg, "_fetch_rss_feed", _empty_rss)
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "app.news.httpx.AsyncClient",
+        lambda **kw: real_async_client(transport=httpx.MockTransport(handler), **kw),
+    )
+
+    inserted_1 = await agg.refresh_news()
+    assert inserted_1 == 5
+    assert len(captured_requests) == 1
+
+    _, params_1, auth_1 = captured_requests[0]
+    assert auth_1 == "Bearer test-x-bearer-secret"
+    assert params_1["max_results"] == "20"
+    assert params_1["tweet.fields"] == "created_at,author_id,text"
+    assert params_1["expansions"] == "author_id"
+    assert params_1["user.fields"] == "username"
+    assert "since_id" not in params_1
+    assert "(from:WatcherGuru OR" in params_1["query"] and "-is:retweet -is:reply" in params_1["query"]
+    assert db.get_x_since_id() == "1900000000000000250"
+
+    # Immediate second refresh must respect x_poll_interval_minutes and issue zero X API requests
+    inserted_throttled = await agg.refresh_news()
+    assert inserted_throttled == 0
+    assert len(captured_requests) == 1
+
+    # Forced next poll must pass highest since_id and deduplicate identical text via seen_news SHA-256
+    inserted_2 = await agg.refresh_news(force_x=True)
+    assert inserted_2 == 0
+    assert len(captured_requests) == 2
+    assert captured_requests[1][1]["since_id"] == "1900000000000000250"
+    assert db.get_x_since_id() == "1900000000000000300"
+
+    # Verify asset mappings & [X-SOCIAL | @username] tagging in DB and Screener shortlist
+    unseen_by_asset, _ = agg.get_unseen_news_by_asset(hours=24)
+    assert any(item["source"] == "[X-SOCIAL | @elonmusk]" for item in unseen_by_asset.get("DOGE/USDT", []))
+    assert any(item["source"] == "[X-SOCIAL | @elonmusk]" for item in unseen_by_asset.get("BTC/USDT", []))
+    assert any(item["source"] == "[X-SOCIAL | @elonmusk]" for item in unseen_by_asset.get("TSLA", []))
+    assert any(item["source"] == "[X-SOCIAL | @saylor]" for item in unseen_by_asset.get("MSTR", []))
+    assert any(item["source"] == "[X-SOCIAL | @VitalikButerin]" for item in unseen_by_asset.get("ETH/USDT", []))
+    assert any(item["source"] == "[X-SOCIAL | @brian_armstrong]" for item in unseen_by_asset.get("COIN", []))
+    assert any(item["source"] == "[X-SOCIAL | @WatcherGuru]" for item in unseen_by_asset.get("NVDA", []))
+
+    snaps = {
+        "BTC/USDT": {
+            "asset": "BTC/USDT", "name": "Bitcoin", "asset_class": "CRYPTO",
+            "price_usd": 95000.0, "max_leverage": 3.0, "market_open": True,
+            "earnings_blackout": False, "change_1h_pct": 0.5, "change_24h_pct": 1.2,
+            "timeframes": {"1h": {"volume_ratio": 1.2, "rsi_14": 55.0}, "15m": {}},
+        }
+    }
+    sl = build_shortlist(snaps, open_positions=[], unseen_news_by_asset=unseen_by_asset, max_assets=8)
+    assert len(sl) == 1
+    assert any(line.startswith("[X-SOCIAL | @elonmusk]") and not line.startswith("[[") for line in sl[0]["news"])
+    assert any(t.startswith("[X-SOCIAL |") for t in sl[0]["triggers"])
+    db.close()
 

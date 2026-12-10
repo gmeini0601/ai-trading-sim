@@ -261,7 +261,10 @@ class AITrader:
             "   - UPDATE_SL_TP: um Gewinne aktiv abzusichern (Stop-Loss enger ziehen / auf Break-Even setzen, niemals Stop-Loss über Initial-SL hinaus ausweiten!).\n"
             "   - HOLD: wenn kein Handlungsbedarf besteht.\n"
             "8. Beachte das globale Makro-Regime (VIX, DXY, Crypto Fear & Greed): Bei RISK_OFF keine aggressiven Hebel-Longs; bei Earnings-Blackout keine neuen Aktien-Positionen.\n"
-            "9. Alle 'reasoning'-Felder MÜSSEN auf Deutsch verfasst sein (maximal 3 prägnante Sätze).\n\n"
+            "9. Umgang mit [X-SOCIAL | @username]-Signalen: Einträge mit '[X-SOCIAL | @username]' sind unbestätigte Echtzeit-Social-Signale. "
+            "Sie dürfen NIEMALS allein ohne technische Bestätigung (Volumen-Ratio, RSI/MACD/ATR oder Makro-Kontext) einen neuen Trade auslösen, "
+            "dienen aber als starker Katalysator für technisch bestätigte Einstiege oder als Frühwarnsignal zum engeren Absichern offener Positionen (UPDATE_SL_TP / CLOSE).\n"
+            "10. Alle 'reasoning'-Felder MÜSSEN auf Deutsch verfasst sein (maximal 3 prägnante Sätze).\n\n"
             "LESSONS LEARNED AUS DEN LETZTEN TAGES-REVIEWS (strikt beachten!):\n"
             f"{lessons_block}"
         )
@@ -335,12 +338,15 @@ class AITrader:
         open_positions: list[dict[str, Any]],
         cycles_today: list[dict[str, Any]],
         eurusd_rate: float,
+        x_signals_today: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         system_prompt = (
             "Du bist ein strenger Risiko- und Performance-Coach für ein KI-Trading-System. "
             "Analysiere die heutigen abgeschlossenen Trades, abgelehnten Orders und offenen Positionen. "
             "Identifiziere konkrete Fehler (z. B. Overtrading, zu enger Stop-Loss gegen ATR, zu hoher Hebel, "
-            "Klumpenrisiko, schlechtes Timing) und formuliere 3 bis 5 messbare 'Lessons Learned' "
+            "Klumpenrisiko, schlechtes Timing). Werte dabei gezielt aus, ob unbestätigte Echtzeit-Social-Signale "
+            "([X-SOCIAL | @username]) heute die Trefferquote bzw. Risiko-Absicherung verbessert oder zu Fehlsignalen "
+            "(Hype-Chasing ohne technische Bestätigung) geführt haben, und formuliere 3 bis 5 messbare 'Lessons Learned' "
             "auf Deutsch, die ab morgen im Chef-Trader-Prompt beachtet werden."
         )
 
@@ -375,6 +381,7 @@ class AITrader:
             "abgeschlossene_trades_heute": compact_trades,
             "offene_positionen_ende_tag": len(open_positions),
             "abgelehnte_orders_heute": rejected_today[:20],
+            "x_social_signale_heute": (x_signals_today or [])[:25],
             "ki_zyklen_heute": len(cycles_today),
         }
 

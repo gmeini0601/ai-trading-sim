@@ -22,7 +22,7 @@ from app.settings import configure_logging, load_settings
 from app.trading_engine import TradingEngine, calc_unrealized_pnl
 from app.universe import ASSET_MAP, ASSET_UNIVERSE
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.0"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
@@ -133,6 +133,7 @@ async def get_dashboard() -> dict[str, Any]:
     payload["system"]["trailing_stop_enabled"] = settings.trailing_stop_enabled
     payload["system"]["max_same_class_positions"] = settings.max_same_class_positions
     payload["system"]["earnings_blackout_hours"] = settings.earnings_blackout_hours
+    payload["system"]["x_social_enabled"] = bool(settings.x_bearer_token)
     payload["system"]["ha_bridge_connected"] = ha_bridge.is_available
     return payload
 

@@ -69,8 +69,74 @@ def match_assets_for_headline(title: str, summary: str = "") -> list[str]:
     return matched
 
 
+X_RECENT_SEARCH_URL = "https://api.x.com/2/tweets/search/recent"
+X_ACCOUNT_ASSET_MAP: dict[str, tuple[str, ...]] = {
+    "elonmusk": ("DOGE/USDT", "BTC/USDT", "TSLA"),
+    "saylor": ("BTC/USDT", "MSTR"),
+    "vitalikbuterin": ("ETH/USDT",),
+    "brian_armstrong": ("COIN",),
+}
+
+_CASHTAG_TO_ASSET: dict[str, str] = {}
+for _spec in ASSET_UNIVERSE:
+    _base = _spec.symbol.split("/")[0].split(".")[0].upper()
+    _CASHTAG_TO_ASSET[_base] = _spec.symbol
+
+
+def parse_x_accounts(raw_accounts: str) -> list[str]:
+    handles: list[str] = []
+    seen_lower: set[str] = set()
+    for part in str(raw_accounts or "").replace(";", ",").split(","):
+        handle = part.strip().lstrip("@").strip()
+        if not handle or not re.fullmatch(r"[A-Za-z0-9_]{1,15}", handle):
+            continue
+        low = handle.lower()
+        if low not in seen_lower:
+            seen_lower.add(low)
+            handles.append(handle)
+    return handles
+
+
+def build_x_search_query(accounts: list[str], max_len: int = 512) -> str:
+    if not accounts:
+        return ""
+    suffix = " -is:retweet -is:reply"
+    clauses: list[str] = []
+    for acc in accounts:
+        candidate_clauses = clauses + [f"from:{acc}"]
+        candidate = f"({' OR '.join(candidate_clauses)}){suffix}"
+        if len(candidate) <= max_len:
+            clauses = candidate_clauses
+        else:
+            break
+    if not clauses:
+        return ""
+    return f"({' OR '.join(clauses)}){suffix}"
+
+
+def format_x_social_tag(username: str) -> str:
+    clean = str(username or "unknown").strip().lstrip("@") or "unknown"
+    return f"[X-SOCIAL | @{clean}]"
+
+
+def match_assets_for_x_post(text: str, username: str) -> list[str]:
+    matched = list(match_assets_for_headline(text, ""))
+    seen = set(matched)
+    for tag in re.findall(r"\$([A-Za-z]{2,6})\b", text or ""):
+        sym = _CASHTAG_TO_ASSET.get(tag.upper())
+        if sym and sym not in seen:
+            seen.add(sym)
+            matched.append(sym)
+    account_assets = X_ACCOUNT_ASSET_MAP.get(str(username or "").strip().lstrip("@").lower(), ())
+    for sym in account_assets:
+        if sym not in seen:
+            seen.add(sym)
+            matched.append(sym)
+    return matched
+
+
 class NewsAggregator:
-    """Aggregates RSS + optional Finnhub/CryptoPanic headlines with strict SQLite SHA-256 deduplication."""
+    """Aggregates RSS + optional Finnhub/CryptoPanic/X-Social signals with strict SQLite SHA-256 deduplication."""
 
     def __init__(self, db: Database, settings: Settings) -> None:
         self.db = db
@@ -173,15 +239,122 @@ class NewsAggregator:
             logger.debug("CryptoPanic News Fehler: %s", exc)
         return items
 
-    async def refresh_news(self) -> int:
-        """Fetch feeds concurrently, deduplicate via SHA-256 hash, and batch insert into SQLite."""
-        headers = {"User-Agent": "Mozilla/5.0 (compatible; AITradingSim/1.0)"}
+    def _x_poll_due(self) -> bool:
+        last_iso = (self.db.get_state("x_last_poll_at", "") or "").strip()
+        if not last_iso:
+            return True
+        try:
+            last_dt = datetime.fromisoformat(last_iso)
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
+            min_interval = max(10, int(self.settings.x_poll_interval_minutes)) * 60 - 15
+            return elapsed >= min_interval
+        except Exception:
+            return True
+
+    async def _fetch_x_recent(
+        self, client: httpx.AsyncClient, force: bool = False
+    ) -> list[dict[str, Any]]:
+        token = (self.settings.x_bearer_token or "").strip()
+        if not token:
+            return []
+        accounts = parse_x_accounts(self.settings.x_accounts)
+        query = build_x_search_query(accounts)
+        if not query:
+            return []
+        if not force and not self._x_poll_due():
+            logger.debug("X-Social Fetch übersprungen (Intervall %d Min. noch aktiv)", self.settings.x_poll_interval_minutes)
+            return []
+
+        params: dict[str, Any] = {
+            "query": query,
+            "max_results": 20,
+            "tweet.fields": "created_at,author_id,text",
+            "expansions": "author_id",
+            "user.fields": "username",
+        }
+        since_id = self.db.get_x_since_id()
+        if since_id:
+            params["since_id"] = since_id
+
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            resp = await client.get(X_RECENT_SEARCH_URL, params=params, headers=headers)
+            if resp.status_code == 400 and "since_id" in params:
+                logger.warning("X-Social HTTP 400 mit since_id=%s — setze x_last_since_id zurück.", since_id)
+                self.db.set_state("x_last_since_id", "")
+                params.pop("since_id", None)
+                resp = await client.get(X_RECENT_SEARCH_URL, params=params, headers=headers)
+
+            self.db.set_state("x_last_poll_at", utc_now_iso())
+
+            if resp.status_code != 200:
+                logger.warning("X-Social API HTTP %d", resp.status_code)
+                return []
+
+            payload = resp.json()
+            users_map: dict[str, str] = {}
+            for u in (payload.get("includes") or {}).get("users") or []:
+                uid = str(u.get("id", "")).strip()
+                uname = str(u.get("username", "")).strip()
+                if uid and uname:
+                    users_map[uid] = uname
+
+            tweets = payload.get("data") or []
+            highest_id: str | None = None
+            meta_newest = str((payload.get("meta") or {}).get("newest_id") or "").strip()
+            if meta_newest.isdigit():
+                highest_id = meta_newest
+
+            items: list[dict[str, Any]] = []
+            for tw in tweets:
+                tid = str(tw.get("id", "")).strip()
+                text_raw = str(tw.get("text", "")).strip()
+                if not text_raw:
+                    continue
+                if tid.isdigit() and (highest_id is None or int(tid) > int(highest_id)):
+                    highest_id = tid
+
+                clean_text = re.sub(r"\s+", " ", text_raw).strip()
+                author_id = str(tw.get("author_id", "")).strip()
+                username = users_map.get(author_id) or "unknown"
+                matched = match_assets_for_x_post(clean_text, username)
+                url = (
+                    f"https://x.com/{username}/status/{tid}"
+                    if tid and username != "unknown"
+                    else f"https://x.com/i/web/status/{tid}" if tid else "https://x.com"
+                )
+                items.append(
+                    {
+                        "news_hash": compute_news_hash(clean_text),
+                        "title": clean_text[:300],
+                        "source": format_x_social_tag(username),
+                        "url": url[:500],
+                        "matched_assets": matched,
+                        "published_at": str(tw.get("created_at", ""))[:80],
+                    }
+                )
+
+            if highest_id:
+                self.db.set_x_since_id(highest_id)
+
+            logger.info("X-Social API: %d neue Posts abgerufen (since_id=%s)", len(items), highest_id or since_id or "-")
+            return items
+        except Exception as exc:
+            logger.debug("X-Social Fetch Fehler: %s", exc)
+            return []
+
+    async def refresh_news(self, force_x: bool = False) -> int:
+        """Fetch feeds + optional X API v2 concurrently, deduplicate via SHA-256 hash, and batch insert into SQLite."""
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; AITradingSim/1.2)"}
         async with httpx.AsyncClient(
             timeout=10.0, follow_redirects=True, headers=headers
         ) as client:
             tasks = [self._fetch_rss_feed(client, src, url) for src, url in RSS_FEEDS]
             tasks.append(self._fetch_finnhub(client))
             tasks.append(self._fetch_cryptopanic(client))
+            tasks.append(self._fetch_x_recent(client, force=force_x))
             batches = await asyncio.gather(*tasks, return_exceptions=True)
 
         all_items: dict[str, dict[str, Any]] = {}

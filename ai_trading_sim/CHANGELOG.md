@@ -1,0 +1,40 @@
+# Changelog
+
+Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim** werden in dieser Datei dokumentiert.
+
+## [1.2.0] - 2026-12-10
+
+### Hinzugefügt
+- **Optionale, kostensparende X-(Twitter)-Social-Signal-Integration (X API v2):**
+  - Neue Konfigurationsoptionen in `config.yaml`, Übersetzungen (`de.yaml` / `en.yaml`) und `.env.example`: `x_bearer_token`, `x_accounts` (10 voreingestellte Finanz-/Krypto-Accounts) sowie `x_poll_interval_minutes` (10–120 Min., Standard: 20).
+  - Gebündelter **1-Request-Abruf** via `GET https://api.x.com/2/tweets/search/recent` (`(from:acc1 OR ...) -is:retweet -is:reply`, `max_results=20`, `expansions=author_id`, `user.fields=username`) mit Intervall-Drosselung (`x_last_poll_at`).
+  - Persistentes `since_id`-Tracking (`x_last_since_id`) in `bot_state` (SQLite) zusätzlich zur bestehenden SHA-256-Deduplizierung in `seen_news`, sodass keine alten Posts doppelt abgerufen oder abgerechnet werden.
+  - Asset-Zuordnung über bestehende `universe.py`-Keywords, `$TICKER`-Cashtags und direkte Account-Mappings (`@elonmusk` → `DOGE/USDT, BTC/USDT, TSLA`; `@saylor` → `BTC/USDT, MSTR`; `@VitalikButerin` → `ETH/USDT`; `@brian_armstrong` → `COIN`).
+  - Eindeutige Kennzeichnung mit `[X-SOCIAL | @username]` im News-Feed, im Screener und im KI-Prompt.
+  - Feste Sicherheitsregel im Chef-Trader-Prompt & 23:55-Tages-Review: X-Signale dürfen niemals allein ohne technische Bestätigung einen neuen Trade auslösen, dienen aber als Katalysator oder Frühwarnsignal; das tägliche Review wertet Trefferquote vs. Fehlsignale aus.
+  - Visuelle Hervorhebung von `[X-SOCIAL | @username]` im Dashboard (Dark & Light Mode) sowie Status-Chip `X-Social` in der Schutzleiste.
+  - Unit-Tests für `[X-SOCIAL]`-Tagging, Account-/Keyword-Mapping, Intervall-Drosselung und `since_id`-Persistenz (`tests/test_system.py`).
+
+## [1.1.2] - 2026-12-10
+
+### Geändert & Behoben
+- **Modellgenaue Gemini API-Kostenberechnung:** Berechnet Input-, Cached-Input-, Output- und Thinking-Tokens exakt nach dem jeweiligen Modelltarif (`gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-3.1-pro-preview`, `Flash-Lite` usw.) inkl. einmaliger Rückrechnung älterer `ai_cycles`-Einträge (`cost_recalc_v112`).
+
+## [1.1.1] - 2026-12-10
+
+### Behoben
+- **Light/Dark-Theme-Umschaltung im HA Ingress:** Versionierte Asset-URLs (`?v=...`) und `Cache-Control: no-cache, must-revalidate` für `/static/*` verhindern veraltetes Browser-Caching im Ingress-`<iframe>`; Event-Registrierung in `app.js` gehärtet.
+
+## [1.1.0] - 2026-12-10
+
+### Hinzugefügt
+- Native Home Assistant Sensoren (`sensor.ai_trading_sim_*`, `binary_sensor.ai_trading_sim_notbremse`) und Smartphone-Push-Alerts (`notify.*`).
+- Dynamischer Break-Even (`+1,5x ATR`) & ATR-Trailing-Stop (`+2,2x ATR`) sowie KI-Aktion `UPDATE_SL_TP` mit Anti-Widening-Schutz.
+- Makro-Regime-Filter (`^VIX`, `DX-Y.NYB`, Crypto Fear & Greed), `MACD (12,26,9)` und `Bollinger-Band-Squeeze (20,2)`.
+- Klumpenrisiko-Limit (`max_same_class_positions: 2`) und `48h`-Earnings-Blackout.
+- Manuelle Positions-Steuerung im Dashboard (Schließen, SL/TP-Editor, 1h-Kurschart-Modal) und Hell-/Dunkel-Umschalter.
+
+## [1.0.0] - 2026-12-09
+
+### Hinzugefügt
+- Initiales Release der KI-Paper-Trading-Simulation (`10.000 USD` Startkapital, 32 liquide Assets, 2-Stufen-Gemini-Pro-Pipeline, 23:55-Tages-Review, SQLite WAL, FastAPI Ingress Dashboard).

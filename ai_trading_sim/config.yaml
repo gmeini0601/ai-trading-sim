@@ -1,5 +1,5 @@
 name: "AI Trading Sim"
-version: "1.1.2"
+version: "1.2.0"
 slug: "ai_trading_sim"
 description: "Vollautomatische KI-Paper-Trading-Simulation mit Google Gemini API, Marktdaten-Analyse (ccxt/yfinance/pandas-ta), Trailing-Stop, HA-Sensoren und Ingress-Dashboard."
 arch:
@@ -37,6 +37,9 @@ options:
   trailing_stop_enabled: true
   max_same_class_positions: 2
   earnings_blackout_hours: 48
+  x_bearer_token: ""
+  x_accounts: "WatcherGuru,tier10k,unusual_whales,DeItaone,whale_alert,lookonchain,elonmusk,saylor,VitalikButerin,brian_armstrong"
+  x_poll_interval_minutes: 20
   log_level: "info"
 schema:
   gemini_api_key: "password?"
@@ -57,4 +60,7 @@ schema:
   trailing_stop_enabled: bool
   max_same_class_positions: "int(1,5)"
   earnings_blackout_hours: "int(0,168)"
+  x_bearer_token: "password?"
+  x_accounts: "str?"
+  x_poll_interval_minutes: "int(10,120)"
   log_level: "list(debug|info|warning|error)"

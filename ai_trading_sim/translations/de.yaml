@@ -53,6 +53,15 @@ configuration:
   earnings_blackout_hours:
     name: "Earnings-Schutz (Stunden vor Quartalszahlen)"
     description: "Sperrt neue Aktien-Positionen kurz vor Quartalszahlen (0 = deaktiviert, Standard: 48h)."
+  x_bearer_token:
+    name: "X (Twitter) Bearer Token (optional)"
+    description: "Optionales X API v2 App Bearer Token für kostensparende Social-Signals (niemals im Code gespeichert)."
+  x_accounts:
+    name: "X (Twitter) Accounts (kommagetrennt)"
+    description: "Konten für gebündelte 1-Request-Abfrage via X API v2 (ohne @, z. B. WatcherGuru,tier10k,elonmusk,saylor)."
+  x_poll_interval_minutes:
+    name: "X Abfrage-Intervall (Minuten)"
+    description: "Mindestabstand zwischen X-API-Abrufen zur Kostenschonung (10–120 Min., Standard: 20)."
   log_level:
     name: "Log-Level"
     description: "Detailgrad der Systemprotokolle."

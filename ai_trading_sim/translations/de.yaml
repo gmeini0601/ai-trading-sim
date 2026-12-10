@@ -25,7 +25,7 @@ configuration:
     description: "Maximale Anzahl Assets für den KI-Prompt (6–8 empfohlen)."
   crypto_exchange:
     name: "Krypto-Börse (ccxt Public API)"
-    description: "auto nutzt Kraken/KuCoin/Binance mit automatischem Fallback."
+    description: "auto nutzt Kraken/KuCoin/Binance/Coinbase mit automatischem Fallback."
   finnhub_api_key:
     name: "Finnhub API-Key (optional)"
     description: "Optionaler API-Key für zusätzliche Finanznachrichten."
@@ -55,13 +55,13 @@ configuration:
     description: "Sperrt neue Aktien-Positionen kurz vor Quartalszahlen (0 = deaktiviert, Standard: 48h)."
   x_bearer_token:
     name: "X (Twitter) Bearer Token (optional)"
-    description: "Optionales X API v2 App Bearer Token für kostensparende Social-Signals (niemals im Code gespeichert)."
+    description: "Optionales X API v2 App Bearer Token für kostensparende Social-Signals (schreibt zusätzlich in /share/ai_trading_sim_x_cache.json)."
   x_accounts:
     name: "X (Twitter) Accounts (kommagetrennt)"
-    description: "Konten für gebündelte 1-Request-Abfrage via X API v2 (ohne @, z. B. WatcherGuru,tier10k,elonmusk,saylor)."
+    description: "Konten für gebündelte 1-Request-Abfrage via X API v2 (ohne @, z. B. tier10k,whale_alert,lookonchain,glassnodealerts)."
   x_poll_interval_minutes:
     name: "X Abfrage-Intervall (Minuten)"
-    description: "Mindestabstand zwischen X-API-Abrufen zur Kostenschonung (10–120 Min., Standard: 20)."
+    description: "Mindestabstand zwischen X-API-Abrufen zur Kostenschonung (10–120 Min., Standard: 30)."
   log_level:
     name: "Log-Level"
     description: "Detailgrad der Systemprotokolle."

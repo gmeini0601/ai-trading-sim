@@ -17,8 +17,8 @@ Vollautomatisches KI-Paper-Trading-System in Python mit **10.000 USD virtuellem 
   - 0,10 % Gebühr + 0,02 % Slippage bei Eröffnung und Schließung
   - Tages-Notbremse (Circuit Breaker) bei > 5 % Tagesverlust bis 00:00 UTC
   - Konfigurierbares API-Kostenlimit in EUR/Tag (Standard: 1,50 €/Tag)
-- **Optionale X-(Twitter)-Social-Signale (`x_bearer_token`):** Gebündelter 1-Request-Abruf per X API v2 (`/2/tweets/search/recent`) mit `since_id`-Persistenz (`bot_state`), SHA-256-Deduplizierung, direktem Account-Mapping und `[X-SOCIAL | @username]`-Tagging (nur als Katalysator/Frühwarnsignal neben technischer Bestätigung).
-- **Home Assistant Ingress Dashboard (Port 8099):** Hell/Dunkel-Weboberfläche mit Kapitalkurve (Bot vs. Buy-&-Hold `SPY` vs. `BTC`), aufklappbaren KI-Begründungen, 1h-Chart-Modal, Analyse nach Asset-Klasse / Long vs. Short sowie CSV/JSON-Export.
+- **Optionale X-(Twitter)-Social-Signale (`x_bearer_token`):** Kostenoptimierter 1-Request-Abruf per X API v2 (`max_results=10`, ohne `expansions=author_id`, lokale `author_id → @username`-Auflösung, `since_id`-Persistenz & SHA-256-Deduplizierung) inkl. automatischem Cache-Export nach `/share/ai_trading_sim_x_cache.json`.
+- **Home Assistant Ingress Dashboard (Port 8099):** Hell/Dunkel-Weboberfläche mit Kapitalkurve (Bot vs. Buy-&-Hold `SPY` vs. `BTC`), Live-Vergleichsbox **Spot-Long-Only (1x) – Coinbase / BSDEX**, aufklappbaren KI-Begründungen, 1h-Chart-Modal sowie CSV/JSON-Export.
 
 ## Installation auf Home Assistant OS (Raspberry Pi 5)
 

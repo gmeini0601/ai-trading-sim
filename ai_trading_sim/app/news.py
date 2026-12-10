@@ -4,8 +4,10 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import feedparser
@@ -13,7 +15,7 @@ import httpx
 
 from app.database import Database, utc_now_iso
 from app.settings import Settings
-from app.universe import ASSET_UNIVERSE
+from app.universe import ALL_KNOWN_ASSETS, ASSET_UNIVERSE, get_universe_for_profile
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +51,15 @@ def compute_news_hash(title: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
-def match_assets_for_headline(title: str, summary: str = "") -> list[str]:
+def match_assets_for_headline(
+    title: str,
+    summary: str = "",
+    universe: tuple[Any, ...] | None = None,
+) -> list[str]:
     text = f" {title} {summary} ".lower()
     matched: list[str] = []
-    for spec in ASSET_UNIVERSE:
+    specs = universe if universe is not None else ALL_KNOWN_ASSETS
+    for spec in specs:
         for kw in spec.keywords:
             kw_clean = kw.strip().lower()
             if not kw_clean:
@@ -70,8 +77,13 @@ def match_assets_for_headline(title: str, summary: str = "") -> list[str]:
 
 
 X_RECENT_SEARCH_URL = "https://api.x.com/2/tweets/search/recent"
+X_USERS_BY_URL = "https://api.x.com/2/users/by"
 X_POST_READ_USD = 0.005
 X_USER_READ_USD = 0.010
+
+KNOWN_X_AUTHOR_IDS_FALLBACK: dict[str, str] = {
+    "44196397": "elonmusk",
+}
 
 
 def calculate_x_api_cost(
@@ -93,10 +105,11 @@ X_ACCOUNT_ASSET_MAP: dict[str, tuple[str, ...]] = {
     "saylor": ("BTC/USDT", "MSTR"),
     "vitalikbuterin": ("ETH/USDT",),
     "brian_armstrong": ("COIN",),
+    "glassnodealerts": ("BTC/USDT", "ETH/USDT"),
 }
 
 _CASHTAG_TO_ASSET: dict[str, str] = {}
-for _spec in ASSET_UNIVERSE:
+for _spec in ALL_KNOWN_ASSETS:
     _base = _spec.symbol.split("/")[0].split(".")[0].upper()
     _CASHTAG_TO_ASSET[_base] = _spec.symbol
 
@@ -137,17 +150,33 @@ def format_x_social_tag(username: str) -> str:
     return f"[X-SOCIAL | @{clean}]"
 
 
-def match_assets_for_x_post(text: str, username: str) -> list[str]:
-    matched = list(match_assets_for_headline(text, ""))
+def _extract_x_username_from_tag(source: str) -> str:
+    m = re.search(r"\[X-SOCIAL\s*\|\s*@?([^\]]+)\]", str(source or ""))
+    if m:
+        return m.group(1).strip().lstrip("@")
+    return ""
+
+
+def match_assets_for_x_post(
+    text: str,
+    username: str,
+    allowed_symbols: set[str] | None = None,
+) -> list[str]:
+    universe_specs = (
+        tuple(s for s in ALL_KNOWN_ASSETS if s.symbol in allowed_symbols)
+        if allowed_symbols is not None
+        else ALL_KNOWN_ASSETS
+    )
+    matched = list(match_assets_for_headline(text, "", universe=universe_specs))
     seen = set(matched)
     for tag in re.findall(r"\$([A-Za-z]{2,6})\b", text or ""):
         sym = _CASHTAG_TO_ASSET.get(tag.upper())
-        if sym and sym not in seen:
+        if sym and sym not in seen and (allowed_symbols is None or sym in allowed_symbols):
             seen.add(sym)
             matched.append(sym)
     account_assets = X_ACCOUNT_ASSET_MAP.get(str(username or "").strip().lstrip("@").lower(), ())
     for sym in account_assets:
-        if sym not in seen:
+        if sym not in seen and (allowed_symbols is None or sym in allowed_symbols):
             seen.add(sym)
             matched.append(sym)
     return matched
@@ -159,6 +188,9 @@ class NewsAggregator:
     def __init__(self, db: Database, settings: Settings) -> None:
         self.db = db
         self.settings = settings
+        self._universe, self._asset_map = get_universe_for_profile(settings.trading_profile)
+        self._allowed_symbols = set(self._asset_map.keys())
+        self._x_author_map: dict[str, str] = {}
 
     async def _fetch_rss_feed(
         self, client: httpx.AsyncClient, source: str, url: str
@@ -177,7 +209,7 @@ class NewsAggregator:
                 link = str(entry.get("link", "")).strip()
                 summary = str(entry.get("summary", "") or entry.get("description", "")).strip()
                 published = str(entry.get("published", "") or entry.get("updated", "")).strip()
-                matched = match_assets_for_headline(title, summary)
+                matched = match_assets_for_headline(title, summary, universe=self._universe)
                 items.append(
                     {
                         "news_hash": compute_news_hash(title),
@@ -220,7 +252,9 @@ class NewsAggregator:
                             "title": title[:300],
                             "source": f"Finnhub:{row.get('source', 'Market')}",
                             "url": str(row.get("url", ""))[:500],
-                            "matched_assets": match_assets_for_headline(title, summary),
+                            "matched_assets": match_assets_for_headline(
+                                title, summary, universe=self._universe
+                            ),
                             "published_at": pub,
                         }
                     )
@@ -249,7 +283,9 @@ class NewsAggregator:
                             "title": title[:300],
                             "source": "CryptoPanic",
                             "url": str(row.get("url", ""))[:500],
-                            "matched_assets": match_assets_for_headline(title, ""),
+                            "matched_assets": match_assets_for_headline(
+                                title, "", universe=self._universe
+                            ),
                             "published_at": str(row.get("published_at", ""))[:80],
                         }
                     )
@@ -270,6 +306,215 @@ class NewsAggregator:
             return elapsed >= min_interval
         except Exception:
             return True
+
+    def _load_x_author_map(self) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        raw = self.db.get_state("x_author_id_map", "") or ""
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    for uid, uname in parsed.items():
+                        uid_s = str(uid).strip()
+                        uname_s = str(uname).strip().lstrip("@")
+                        if uid_s and uname_s:
+                            mapping[uid_s] = uname_s
+            except Exception:
+                pass
+        mapping.update(self._x_author_map)
+        self._x_author_map = dict(mapping)
+        return mapping
+
+    def _save_x_author_map(self, mapping: dict[str, str]) -> None:
+        cleaned = {
+            str(uid).strip(): str(uname).strip().lstrip("@")
+            for uid, uname in mapping.items()
+            if str(uid).strip() and str(uname).strip()
+        }
+        self._x_author_map.update(cleaned)
+        self.db.set_state("x_author_id_map", json.dumps(self._x_author_map, ensure_ascii=False))
+
+    async def _ensure_x_author_ids(
+        self,
+        client: httpx.AsyncClient,
+        accounts: list[str],
+        headers: dict[str, str],
+    ) -> dict[str, str]:
+        author_map = self._load_x_author_map()
+        known_lower = {u.lower() for u in author_map.values()}
+        resolved_handles: set[str] = set()
+        raw_resolved = self.db.get_state("x_author_handles_resolved", "") or ""
+        if raw_resolved:
+            try:
+                parsed = json.loads(raw_resolved)
+                if isinstance(parsed, list):
+                    resolved_handles = {str(h).strip().lower() for h in parsed if h}
+            except Exception:
+                pass
+
+        missing = [
+            acc
+            for acc in accounts
+            if acc.lower() not in known_lower and acc.lower() not in resolved_handles
+        ]
+        if not missing:
+            return author_map
+
+        try:
+            resp = await client.get(
+                X_USERS_BY_URL,
+                params={"usernames": ",".join(missing[:100])},
+                headers=headers,
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                newly_resolved: dict[str, str] = {}
+                for u in payload.get("data") or []:
+                    uid = str(u.get("id", "")).strip()
+                    uname = str(u.get("username", "")).strip().lstrip("@")
+                    if uid and uname:
+                        author_map[uid] = uname
+                        newly_resolved[uid] = uname
+                resolved_handles.update(acc.lower() for acc in missing[:100])
+                self.db.set_state(
+                    "x_author_handles_resolved",
+                    json.dumps(sorted(resolved_handles), ensure_ascii=False),
+                )
+                if newly_resolved:
+                    self._save_x_author_map(author_map)
+                    self._record_x_api_cost(
+                        tweets=[],
+                        users_map=newly_resolved,
+                        since_id_used=None,
+                        newest_id=None,
+                        http_status=resp.status_code,
+                    )
+            else:
+                logger.debug("X /2/users/by HTTP %d", resp.status_code)
+        except Exception as exc:
+            logger.debug("X /2/users/by Fehler: %s", exc)
+        return author_map
+
+    def _write_shared_x_cache(
+        self,
+        new_items: list[dict[str, Any]],
+        since_id: str | None,
+    ) -> None:
+        cache_path = self.settings.x_shared_cache_path
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            existing_items: list[dict[str, Any]] = []
+            if cache_path.exists():
+                try:
+                    raw = json.loads(cache_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and isinstance(raw.get("items"), list):
+                        existing_items = [
+                            dict(it)
+                            for it in raw["items"]
+                            if isinstance(it, dict) and it.get("news_hash") and it.get("title")
+                        ]
+                except Exception:
+                    existing_items = []
+            else:
+                cutoff = (
+                    datetime.now(timezone.utc) - timedelta(hours=24)
+                ).replace(microsecond=0).isoformat()
+                rows = self.db.query_all(
+                    """
+                    SELECT news_hash, title, source, url, matched_assets_json, published_at, first_seen_at
+                    FROM seen_news
+                    WHERE source LIKE '[X-SOCIAL |%' AND first_seen_at >= ?
+                    ORDER BY first_seen_at DESC
+                    LIMIT 40
+                    """,
+                    (cutoff,),
+                )
+                for r in rows:
+                    try:
+                        matched = json.loads(r.get("matched_assets_json") or "[]")
+                    except Exception:
+                        matched = []
+                    existing_items.append(
+                        {
+                            "news_hash": r["news_hash"],
+                            "title": r["title"],
+                            "source": r["source"],
+                            "url": r["url"],
+                            "matched_assets": matched,
+                            "published_at": r.get("published_at") or r.get("first_seen_at") or "",
+                        }
+                    )
+
+            merged: list[dict[str, Any]] = []
+            seen_hashes: set[str] = set()
+            for item in [*new_items, *existing_items]:
+                h = str(item.get("news_hash") or "").strip()
+                if not h or h in seen_hashes:
+                    continue
+                seen_hashes.add(h)
+                merged.append(
+                    {
+                        "news_hash": h,
+                        "title": str(item.get("title") or "")[:300],
+                        "source": str(item.get("source") or ""),
+                        "url": str(item.get("url") or "")[:500],
+                        "matched_assets": list(item.get("matched_assets") or []),
+                        "published_at": str(item.get("published_at") or "")[:80],
+                    }
+                )
+                if len(merged) >= 50:
+                    break
+
+            payload = {
+                "updated_at": utc_now_iso(),
+                "source_profile": self.settings.trading_profile,
+                "since_id": since_id,
+                "poll_interval_minutes": int(self.settings.x_poll_interval_minutes),
+                "items": merged,
+            }
+            tmp_path = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_path, cache_path)
+        except Exception as exc:
+            logger.debug("Shared X-Cache konnte nicht nach %s geschrieben werden: %s", cache_path, exc)
+
+    def _read_shared_x_cache(self) -> list[dict[str, Any]]:
+        cache_path = self.settings.x_shared_cache_path
+        if not cache_path.exists():
+            return []
+        try:
+            raw = json.loads(cache_path.read_text(encoding="utf-8"))
+            rows = raw.get("items") if isinstance(raw, dict) else None
+            if not isinstance(rows, list):
+                return []
+            items: list[dict[str, Any]] = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                title = str(row.get("title") or "").strip()
+                source = str(row.get("source") or "").strip()
+                if not title or not source.startswith("[X-SOCIAL |"):
+                    continue
+                username = _extract_x_username_from_tag(source)
+                matched = match_assets_for_x_post(
+                    title,
+                    username,
+                    allowed_symbols=self._allowed_symbols,
+                )
+                items.append(
+                    {
+                        "news_hash": str(row.get("news_hash") or compute_news_hash(title)),
+                        "title": title[:300],
+                        "source": source,
+                        "url": str(row.get("url") or "https://x.com")[:500],
+                        "matched_assets": matched,
+                        "published_at": str(row.get("published_at") or "")[:80],
+                    }
+                )
+            return items
+        except Exception as exc:
+            logger.debug("Shared X-Cache Lesefehler (%s): %s", cache_path, exc)
+            return []
 
     def _record_x_api_cost(
         self,
@@ -349,7 +594,7 @@ class NewsAggregator:
     ) -> list[dict[str, Any]]:
         token = (self.settings.x_bearer_token or "").strip()
         if not token:
-            return []
+            return self._read_shared_x_cache()
         accounts = parse_x_accounts(self.settings.x_accounts)
         query = build_x_search_query(accounts)
         if not query:
@@ -361,18 +606,18 @@ class NewsAggregator:
             logger.info("X-Social Fetch pausiert (Tages-API-Kostenlimit erreicht).")
             return []
 
+        headers = {"Authorization": f"Bearer {token}"}
+        author_map = await self._ensure_x_author_ids(client, accounts, headers)
+
         params: dict[str, Any] = {
             "query": query,
-            "max_results": 20,
+            "max_results": 10,
             "tweet.fields": "created_at,author_id,text",
-            "expansions": "author_id",
-            "user.fields": "username",
         }
         since_id = self.db.get_x_since_id()
         if since_id:
             params["since_id"] = since_id
 
-        headers = {"Authorization": f"Bearer {token}"}
         try:
             resp = await client.get(X_RECENT_SEARCH_URL, params=params, headers=headers)
             if resp.status_code == 400 and "since_id" in params:
@@ -390,12 +635,15 @@ class NewsAggregator:
                 return []
 
             payload = resp.json()
-            users_map: dict[str, str] = {}
+            extra_users: dict[str, str] = {}
             for u in (payload.get("includes") or {}).get("users") or []:
                 uid = str(u.get("id", "")).strip()
-                uname = str(u.get("username", "")).strip()
+                uname = str(u.get("username", "")).strip().lstrip("@")
                 if uid and uname:
-                    users_map[uid] = uname
+                    author_map[uid] = uname
+                    extra_users[uid] = uname
+            if extra_users:
+                self._save_x_author_map(author_map)
 
             tweets = payload.get("data") or []
             highest_id: str | None = None
@@ -403,7 +651,8 @@ class NewsAggregator:
             if meta_newest.isdigit():
                 highest_id = meta_newest
 
-            items: list[dict[str, Any]] = []
+            local_items: list[dict[str, Any]] = []
+            shared_cache_items: list[dict[str, Any]] = []
             for tw in tweets:
                 tid = str(tw.get("id", "")).strip()
                 text_raw = str(tw.get("text", "")).strip()
@@ -414,49 +663,71 @@ class NewsAggregator:
 
                 clean_text = re.sub(r"\s+", " ", text_raw).strip()
                 author_id = str(tw.get("author_id", "")).strip()
-                username = users_map.get(author_id) or "unknown"
-                matched = match_assets_for_x_post(clean_text, username)
+                resolved_username = (
+                    author_map.get(author_id)
+                    or KNOWN_X_AUTHOR_IDS_FALLBACK.get(author_id)
+                    or ""
+                )
+                tag_name = resolved_username or (f"id_{author_id}" if author_id else "unknown")
+                matched_all = match_assets_for_x_post(clean_text, resolved_username)
+                matched_local = [sym for sym in matched_all if sym in self._allowed_symbols]
                 url = (
-                    f"https://x.com/{username}/status/{tid}"
-                    if tid and username != "unknown"
+                    f"https://x.com/{resolved_username}/status/{tid}"
+                    if tid and resolved_username
                     else f"https://x.com/i/web/status/{tid}" if tid else "https://x.com"
                 )
-                items.append(
+                news_hash = compute_news_hash(clean_text)
+                pub_at = str(tw.get("created_at", ""))[:80]
+                source_tag = format_x_social_tag(tag_name)
+
+                shared_cache_items.append(
                     {
-                        "news_hash": compute_news_hash(clean_text),
+                        "news_hash": news_hash,
                         "title": clean_text[:300],
-                        "source": format_x_social_tag(username),
+                        "source": source_tag,
                         "url": url[:500],
-                        "matched_assets": matched,
-                        "published_at": str(tw.get("created_at", ""))[:80],
+                        "matched_assets": matched_all,
+                        "published_at": pub_at,
+                    }
+                )
+                local_items.append(
+                    {
+                        "news_hash": news_hash,
+                        "title": clean_text[:300],
+                        "source": source_tag,
+                        "url": url[:500],
+                        "matched_assets": matched_local,
+                        "published_at": pub_at,
                     }
                 )
 
             if highest_id:
                 self.db.set_x_since_id(highest_id)
 
+            self._write_shared_x_cache(shared_cache_items, highest_id or since_id)
+
             cost_usd, cost_eur = self._record_x_api_cost(
                 tweets=tweets,
-                users_map=users_map,
+                users_map=extra_users,
                 since_id_used=since_id,
                 newest_id=highest_id,
                 http_status=resp.status_code,
             )
             logger.info(
                 "X-Social API: %d Posts abgerufen (since_id=%s, Kosten=$%.4f / %.4f €)",
-                len(items),
+                len(local_items),
                 highest_id or since_id or "-",
                 cost_usd,
                 cost_eur,
             )
-            return items
+            return local_items
         except Exception as exc:
             logger.debug("X-Social Fetch Fehler: %s", exc)
             return []
 
     async def refresh_news(self, force_x: bool = False) -> int:
-        """Fetch feeds + optional X API v2 concurrently, deduplicate via SHA-256 hash, and batch insert into SQLite."""
-        headers = {"User-Agent": "Mozilla/5.0 (compatible; AITradingSim/1.2)"}
+        """Fetch feeds + optional X API v2 / shared cache concurrently, deduplicate via SHA-256 hash, and batch insert into SQLite."""
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; AITradingSim/1.3)"}
         async with httpx.AsyncClient(
             timeout=10.0, follow_redirects=True, headers=headers
         ) as client:

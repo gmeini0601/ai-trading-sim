@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.database import Database, utc_now_iso
-from app.universe import ASSET_MAP, is_market_open, round_price
+from app.universe import ALL_KNOWN_ASSET_MAP, ASSET_MAP, AssetSpec, is_market_open, round_price
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +43,24 @@ class TradingEngine:
         trailing_stop_enabled: bool = True,
         max_same_class_positions: int = 2,
         earnings_blackout_hours: int = 48,
+        spot_long_only: bool = False,
+        max_position_equity_pct: float = MAX_POSITION_EQUITY_PCT,
+        fee_rate: float = FEE_RATE,
+        slippage_rate: float = SLIPPAGE_RATE,
+        asset_map: dict[str, AssetSpec] | None = None,
     ) -> None:
         self.db = db
         self.initial_capital_usd = initial_capital_usd
         self.trailing_stop_enabled = trailing_stop_enabled
         self.max_same_class_positions = max(1, max_same_class_positions)
         self.earnings_blackout_hours = max(0, earnings_blackout_hours)
+        self.spot_long_only = bool(spot_long_only)
+        self.max_position_equity_pct = max(0.01, float(max_position_equity_pct))
+        self.fee_rate = max(0.0, float(fee_rate))
+        self.slippage_rate = max(0.0, float(slippage_rate))
+        self.asset_map: dict[str, AssetSpec] = (
+            asset_map if asset_map is not None else ASSET_MAP
+        )
         self._lock = asyncio.Lock()
         self.db.ensure_initial_state(initial_capital_usd)
 
@@ -149,8 +161,8 @@ class TradingEngine:
 
         gross_pnl = calc_unrealized_pnl(pos["side"], entry_price, exit_price, quantity)
         exit_notional = exit_price * quantity
-        exit_fee = exit_notional * FEE_RATE
-        exit_slippage = exit_notional * SLIPPAGE_RATE
+        exit_fee = exit_notional * self.fee_rate
+        exit_slippage = exit_notional * self.slippage_rate
 
         returned_cash = max(0.0, margin_usd + gross_pnl - exit_fee - exit_slippage)
         total_fees = entry_fee + exit_fee
@@ -270,10 +282,21 @@ class TradingEngine:
         now_utc: datetime,
     ) -> tuple[bool, str, dict[str, Any]]:
         asset = str(decision.get("asset", "")).strip()
-        action = str(decision.get("action", "")).strip()
-        spec = ASSET_MAP.get(asset)
+        action = str(decision.get("action", "")).upper().strip()
+        spec = self.asset_map.get(asset)
         if spec is None:
-            return False, f"Unbekanntes Asset '{asset}' (nicht im 32-Asset-Universum).", {}
+            return (
+                False,
+                f"Unbekanntes Asset '{asset}' (nicht im {len(self.asset_map)}-Asset-Universum).",
+                {},
+            )
+
+        if self.spot_long_only and action == "SELL_SHORT":
+            return (
+                False,
+                f"Spot-Long-Only-Regelwerk: SHORT-Trades auf {asset} sind strikt blockiert.",
+                {},
+            )
 
         if summary["circuit_breaker_active"]:
             return False, (
@@ -303,8 +326,14 @@ class TradingEngine:
             ), {}
 
         side = "LONG" if action == "BUY_LONG" else "SHORT"
+        if self.spot_long_only and side != "LONG":
+            return (
+                False,
+                f"Spot-Long-Only-Regelwerk: Richtung {side} ist blockiert (nur LONG erlaubt).",
+                {},
+            )
 
-        # Cluster / correlation risk guard
+        # Cluster / correlation risk guard (not applied when Spot limit == MAX_OPEN_POSITIONS across a 100%-crypto spot universe)
         same_class_same_side = sum(
             1 for p in open_positions if p["asset_class"] == spec.asset_class and p["side"] == side
         )
@@ -314,7 +343,9 @@ class TradingEngine:
                 f"{spec.asset_class} offen (Limit: {self.max_same_class_positions})."
             ), {}
 
-        if spec.asset_class == "CRYPTO" or asset in CRYPTO_PROXY_STOCKS:
+        if (not self.spot_long_only) and (
+            spec.asset_class == "CRYPTO" or asset in CRYPTO_PROXY_STOCKS
+        ):
             crypto_cluster_same_side = sum(
                 1
                 for p in open_positions
@@ -340,24 +371,31 @@ class TradingEngine:
         reasoning = str(decision.get("reasoning", "")).strip() or "Keine Begründung angegeben."
 
         total_equity = float(summary["total_equity_usd"])
-        max_margin = total_equity * MAX_POSITION_EQUITY_PCT
+        max_margin = total_equity * self.max_position_equity_pct
+        max_margin_pct_label = int(round(self.max_position_equity_pct * 100.0))
         if margin_usd <= 0:
             return False, f"Ungültige Margin ({margin_usd:.2f} USD <= 0).", {}
         if margin_usd > max_margin + 0.01:
             return False, (
-                f"Positionsgröße {margin_usd:.2f} USD überschreitet 20%-Limit "
+                f"Positionsgröße {margin_usd:.2f} USD überschreitet {max_margin_pct_label}%-Limit "
                 f"(max. {max_margin:.2f} USD bei {total_equity:.2f} USD Kapital)."
             ), {}
 
-        if leverage < 1.0 or leverage > spec.max_leverage + 1e-6:
+        if self.spot_long_only:
+            if abs(leverage - 1.0) > 1e-6:
+                return False, (
+                    f"Spot-Long-Only-Regelwerk: Hebel {leverage:.2f}x nicht erlaubt (strikt 1.0x Spot)."
+                ), {}
+            leverage = 1.0
+        elif leverage < 1.0 or leverage > spec.max_leverage + 1e-6:
             return False, (
                 f"Hebel {leverage:.2f}x verletzt Limit für {spec.asset_class} "
                 f"(erlaubt: 1.0x bis {spec.max_leverage:.1f}x)."
             ), {}
 
         notional_usd = margin_usd * leverage
-        entry_fee = notional_usd * FEE_RATE
-        entry_slippage = notional_usd * SLIPPAGE_RATE
+        entry_fee = notional_usd * self.fee_rate
+        entry_slippage = notional_usd * self.slippage_rate
         total_cash_needed = margin_usd + entry_fee + entry_slippage
         cash_available = float(summary["cash_usd"])
         if total_cash_needed > cash_available + 1e-4:
@@ -366,7 +404,7 @@ class TradingEngine:
                 f"(inkl. Gebühren/Slippage), verfügbar {cash_available:.2f} USD."
             ), {}
 
-        liq_price = calc_liquidation_price(side, entry_price, leverage)
+        liq_price = 0.0 if self.spot_long_only else calc_liquidation_price(side, entry_price, leverage)
         ok_sl, sl_err = self._validate_sl_tp_values(side, entry_price, liq_price, stop_loss, take_profit)
         if not ok_sl:
             return False, sl_err, {}
@@ -741,11 +779,12 @@ class TradingEngine:
 
                     new_sl: float | None = None
                     reason_tag: str | None = None
+                    be_offset = max(0.003, 2.0 * (self.fee_rate + self.slippage_rate) + 0.001)
 
                     if pos["side"] == "LONG":
                         gain = new_peak - entry_px
                         if gain >= 1.5 * atr:
-                            be_sl = round_price(entry_px * 1.003) or (entry_px * 1.003)
+                            be_sl = round_price(entry_px * (1.0 + be_offset)) or (entry_px * (1.0 + be_offset))
                             if be_sl > sl and be_sl < spot * 0.998:
                                 new_sl = be_sl
                                 reason_tag = "AUTO_BREAK_EVEN"
@@ -758,7 +797,7 @@ class TradingEngine:
                     else:
                         gain = entry_px - new_peak
                         if gain >= 1.5 * atr:
-                            be_sl = round_price(entry_px * 0.997) or (entry_px * 0.997)
+                            be_sl = round_price(entry_px * (1.0 - be_offset)) or (entry_px * (1.0 - be_offset))
                             if be_sl < sl and be_sl > spot * 1.002:
                                 new_sl = be_sl
                                 reason_tag = "AUTO_BREAK_EVEN"

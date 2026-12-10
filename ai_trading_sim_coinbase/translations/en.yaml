@@ -1,0 +1,63 @@
+configuration:
+  gemini_api_key:
+    name: "Google Gemini API Key"
+    description: "API key from Google AI Studio. Never hardcoded."
+  gemini_model:
+    name: "Gemini Model ID"
+    description: "E.g. gemini-3.1-pro-preview or gemini-2.5-pro."
+  thinking_level:
+    name: "Thinking Level"
+    description: "Reasoning depth for the Spot Chief Trader (default: MEDIUM)."
+  daily_api_cost_limit_eur:
+    name: "Daily API Cost Limit (EUR)"
+    description: "Pauses AI calls for the remainder of the day when this cap is reached (default: 1.00 EUR)."
+  initial_capital_usd:
+    name: "Initial Virtual Capital (USD)"
+    description: "Starting equity for the 1:1 Coinbase Advanced Spot simulation (default: 1,000 USD, max 12% per position)."
+  cycle_interval_minutes:
+    name: "Analysis Cycle Interval (Minutes)"
+    description: "Interval for market data, screener, and Chief Trader (default: 30 min, includes RISK_OFF AI skip)."
+  monitor_interval_seconds:
+    name: "SL/TP Monitor Interval (Seconds)"
+    description: "Check interval for open spot positions (60–120 seconds)."
+  shortlist_max_assets:
+    name: "Max Shortlist Assets"
+    description: "Maximum coins forwarded to the AI prompt (default: 6 of 10 Coinbase Spot pairs)."
+  crypto_exchange:
+    name: "Crypto Exchange (ccxt Public API)"
+    description: "coinbase (default) uses Coinbase Public API with fallback to Kraken/KuCoin/Binance."
+  cryptopanic_api_key:
+    name: "CryptoPanic API Key (Optional)"
+    description: "Optional API key for crypto news feeds."
+  review_timezone:
+    name: "Daily Review Timezone (23:55)"
+    description: "IANA timezone for the 23:55 daily AI review (default: Europe/Berlin)."
+  simulation_days:
+    name: "Simulation Horizon (Days)"
+    description: "Target duration of the simulation (default: 30 days)."
+  ha_notifications_enabled:
+    name: "Enable HA Push Notifications"
+    description: "Send Home Assistant alerts on spot buys, closes, and 23:55 reviews."
+  ha_notify_service:
+    name: "HA Notify Service (comma-separated)"
+    description: "Service name under notify.* (e.g. notify or mobile_app_s24_ralf)."
+  trailing_stop_enabled:
+    name: "Automatic Break-Even & ATR Trailing Stop"
+    description: "Automatically trails stop-loss to break-even (+1.5x ATR, covering 0.90% roundtrip cost) and trailing (+2.2x ATR)."
+  max_same_class_positions:
+    name: "Max Concurrent Spot Long Positions"
+    description: "Maximum simultaneous Crypto Long positions (default: 5)."
+  x_bearer_token:
+    name: "X (Twitter) Bearer Token (Optional — leave empty to use free /share cache)"
+    description: "Leave empty to read [X-SOCIAL] signals for free from /share/ai_trading_sim_x_cache.json."
+  x_accounts:
+    name: "X (Twitter) Accounts (when using own token)"
+    description: "Handles polled in a single batched X API v2 request (without @)."
+  x_poll_interval_minutes:
+    name: "X Poll Interval (Minutes)"
+    description: "Minimum interval between X API v2 requests (default: 30 min)."
+  log_level:
+    name: "Log Level"
+    description: "Logging verbosity."
+network:
+  8098/tcp: "Direct HTTP dashboard port (optional alongside HA Ingress)"

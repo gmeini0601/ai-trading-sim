@@ -186,15 +186,26 @@
 
     $("guard-trailing").textContent = `Trailing-Stop: ${sys.trailing_stop_enabled ? "Aktiv" : "Aus"}`;
     $("guard-cluster").textContent = `Klumpen-Limit: ${sys.max_same_class_positions || 2}`;
-    $("guard-earnings").textContent = `Earnings-Schutz: ${sys.earnings_blackout_hours ?? 48}h`;
+    const earnEl = $("guard-earnings");
+    if (earnEl) {
+      if (sys.spot_long_only) {
+        earnEl.textContent = "Spot: 1,0x Long-Only";
+      } else {
+        earnEl.textContent = `Earnings-Schutz: ${sys.earnings_blackout_hours ?? 48}h`;
+      }
+    }
     const xGuard = $("guard-xsocial");
     if (xGuard) {
       const apiCosts = data.api_costs || {};
       const xToday = Number(apiCosts.x_today_eur || 0).toFixed(2);
       const xPosts = Number(apiCosts.x_today_posts || 0);
-      xGuard.textContent = sys.x_social_enabled
-        ? `X-Social: Aktiv (${xToday} € · ${xPosts} Posts)`
-        : "X-Social: Aus";
+      if (sys.x_social_mode === "shared_cache") {
+        xGuard.textContent = "X-Social: Shared-Cache (0.00 €)";
+      } else if (sys.x_social_enabled) {
+        xGuard.textContent = `X-Social: Aktiv (${xToday} € · ${xPosts} Posts)`;
+      } else {
+        xGuard.textContent = "X-Social: Aus";
+      }
     }
     $("guard-ha").textContent = `HA-Sensoren: ${sys.ha_bridge_connected ? "Verbunden" : "Lokal"}`;
   }
@@ -207,8 +218,58 @@
 
     state.isPaused = Boolean(s.is_paused);
 
+    const appTitle = sys.app_title || "AI Trading Sim";
+    const ver = sys.version || "1.3.0";
+    document.title = `${appTitle} v${ver} — KI-Paper-Trading-Dashboard`;
+    if ($("app-main-title")) $("app-main-title").textContent = appTitle;
+    if ($("version-badge")) $("version-badge").textContent = `v${ver}`;
+
+    const uCount = sys.universe_count || 32;
+    if ($("app-subtitle-mode")) {
+      $("app-subtitle-mode").textContent = sys.spot_long_only
+        ? `Coinbase Advanced Spot Engine (${uCount} Coins · 1,0x Long-Only)`
+        : `Multi-Asset Paper-Trading-Engine (${uCount} Werte)`;
+    }
+    if ($("tab-btn-universe")) {
+      $("tab-btn-universe").textContent = `${uCount} Assets, KI-Zyklen & News`;
+    }
+    if ($("universe-title")) {
+      $("universe-title").textContent = sys.spot_long_only
+        ? `Coinbase Spot-Universum (${uCount} liquide Coins)`
+        : `Asset-Universum (${uCount} liquide Werte)`;
+    }
+    if ($("universe-subtitle")) {
+      $("universe-subtitle").textContent = sys.spot_long_only
+        ? "1h-Indikatoren (RSI, ATR, Vol-Ratio, MACD, Bollinger-Squeeze, EMA 20/50/200) · 24/7 Coinbase Spot & Kurschart"
+        : "1h-Indikatoren (RSI, ATR, Vol-Ratio, MACD, Bollinger-Squeeze, EMA 20/50/200) · Earnings-Schutz & Kurschart";
+    }
+    if ($("cycles-subtitle")) {
+      const cycMin = sys.cycle_interval_minutes || 20;
+      $("cycles-subtitle").textContent = sys.risk_off_skip_empty
+        ? `Alle ${cycMin}-Minuten-Durchläufe inkl. RISK_OFF-Sparmodus, HOLD, UPDATE_SL_TP & API-Kosten`
+        : `Alle ${cycMin}-Minuten-Durchläufe inkl. HOLD, UPDATE_SL_TP, abgelehnter Regelverstöße & API-Kosten`;
+    }
+    if ($("history-subtitle")) {
+      const feePct = (Number(sys.fee_rate ?? 0.001) * 100).toFixed(2).replace(".", ",");
+      const slipPct = (Number(sys.slippage_rate ?? 0.0002) * 100).toFixed(2).replace(".", ",");
+      $("history-subtitle").textContent = `Inklusive ${feePct}% Gebühr & ${slipPct}% Slippage pro Ausführung, Kurschart & KI-Begründung`;
+    }
+    if ($("equity-curve-subtitle")) {
+      const initCapFmt = Number(s.initial_capital_usd || 10000).toLocaleString("de-DE", {
+        maximumFractionDigits: 0,
+      });
+      $("equity-curve-subtitle").textContent =
+        `Stündliche Momentaufnahmen normiert auf Startkapital ($${initCapFmt}) im Vergleich zu SPY und BTC/USDT`;
+    }
+    if (sys.spot_long_only && $("filter-history-side")) {
+      $("filter-history-side").classList.add("hidden");
+      $("filter-history-class")?.classList.add("hidden");
+      $("filter-universe-class")?.classList.add("hidden");
+    }
+
     const badge = $("status-badge");
     const pauseBtn = $("btn-toggle-pause");
+    const lastCycleStatus = sys.last_cycle && sys.last_cycle.status;
     if (s.circuit_breaker_active) {
       badge.textContent = "Notbremse (-5% Tag)";
       badge.className = "status-pill status-danger";
@@ -221,8 +282,14 @@
     } else if (!sys.gemini_configured) {
       badge.textContent = "API-Key fehlt";
       badge.className = "status-pill status-warn";
+    } else if (sys.cycle_running) {
+      badge.textContent = "KI analysiert…";
+      badge.className = "status-pill status-ok";
+    } else if (lastCycleStatus === "RISK_OFF_SKIP") {
+      badge.textContent = "RISK_OFF · Cash";
+      badge.className = "status-pill status-warn";
     } else {
-      badge.textContent = sys.cycle_running ? "KI analysiert…" : "Aktiv (20m)";
+      badge.textContent = `Aktiv (${sys.cycle_interval_minutes || 20}m)`;
       badge.className = "status-pill status-ok";
     }
 
@@ -290,7 +357,10 @@
     }
     const xNewsPill = $("x-api-cost-pill");
     if (xNewsPill) {
-      xNewsPill.textContent = `X-API Heute: ${xTodayEur.toFixed(2)} € ($${xTodayUsd.toFixed(2)} · ${xTodayPosts} Posts) · Monat: ${xMonthEur.toFixed(2)} €`;
+      xNewsPill.textContent =
+        sys.x_social_mode === "shared_cache"
+          ? "X-Cache: Aktiv (0.00 € · via /share)"
+          : `X-API Heute: ${xTodayEur.toFixed(2)} € ($${xTodayUsd.toFixed(2)} · ${xTodayPosts} Posts) · Monat: ${xMonthEur.toFixed(2)} €`;
     }
     const pct = Math.min(100, (todayEur / limitEur) * 100);
     const bar = $("kpi-api-bar");
@@ -521,7 +591,46 @@
     const sides = data.by_side || [];
     const drag = data.cost_drag || {};
     const reviews = data.daily_reviews || [];
+    const spotBm = data.spot_long_benchmark || {};
     const pal = chartPalette();
+
+    const spotCardsEl = $("spot-long-benchmark-cards");
+    if (spotCardsEl) {
+      const tradesCnt = Number(spotBm.trades_count || 0);
+      const winsCnt = Number(spotBm.wins || 0);
+      const lossesCnt = Number(spotBm.losses || 0);
+      spotCardsEl.innerHTML = `
+        <div class="spot-benchmark-metric">
+          <div class="kpi-label">Krypto-Long Trades</div>
+          <div class="mono-num mt-1 text-lg font-bold text-slate-100">${tradesCnt}</div>
+          <div class="mono-num text-[11px] text-slate-400">${winsCnt}W / ${lossesCnt}L</div>
+        </div>
+        <div class="spot-benchmark-metric">
+          <div class="kpi-label">Spot Win-Rate</div>
+          <div class="mono-num mt-1 text-lg font-bold text-slate-100">${Number(spotBm.win_rate_pct || 0).toFixed(1)}%</div>
+          <div class="text-[11px] text-slate-400">nach 0,80% Roundtrip</div>
+        </div>
+        <div class="spot-benchmark-metric">
+          <div class="kpi-label">Spot Netto-PnL (1x)</div>
+          <div class="mono-num mt-1 text-lg font-bold ${pnlColor(spotBm.net_pnl_usd)}">${fmtUsd(spotBm.net_pnl_usd || 0, true)}</div>
+          <div class="mono-num text-[11px] text-slate-400">Mit Hebel real: ${fmtUsd(spotBm.actual_crypto_long_pnl_usd || 0, true)}</div>
+        </div>
+        <div class="spot-benchmark-metric">
+          <div class="kpi-label">Spot Netto-Rendite</div>
+          <div class="mono-num mt-1 text-lg font-bold ${pnlColor(spotBm.net_pnl_pct)}">${fmtPct(spotBm.net_pnl_pct || 0)}</div>
+          <div class="text-[11px] text-slate-400">auf Startkapital</div>
+        </div>
+        <div class="spot-benchmark-metric">
+          <div class="kpi-label">Ø Return / Trade</div>
+          <div class="mono-num mt-1 text-lg font-bold ${pnlColor(spotBm.avg_return_per_trade_pct)}">${fmtPct(spotBm.avg_return_per_trade_pct || 0)}</div>
+          <div class="text-[11px] text-slate-400">je Position (1,0x)</div>
+        </div>
+      `;
+    }
+    const spotMetaEl = $("spot-benchmark-meta");
+    if (spotMetaEl) {
+      spotMetaEl.textContent = `0,40% Order-Gebühr (0,80% RT) · ${Number(spotBm.trades_count || 0)} Trades`;
+    }
 
     $("cost-drag-pill").textContent = `Gebühren+Slippage: ${fmtUsd(drag.total_usd || 0)}`;
 

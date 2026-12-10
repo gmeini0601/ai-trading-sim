@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.venv
+__pycache__/
+*.py[cod]
+*$py.class
+data/
+tests/
+scripts/
+install_on_pi.sh
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm

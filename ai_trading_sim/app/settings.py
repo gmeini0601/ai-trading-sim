@@ -10,10 +10,13 @@ from typing import Any
 from dotenv import load_dotenv
 
 
+from app.profile import DEFAULT_TRADING_PROFILE
+
 DEFAULT_X_ACCOUNTS = (
-    "WatcherGuru,tier10k,unusual_whales,DeItaone,whale_alert,"
-    "lookonchain,elonmusk,saylor,VitalikButerin,brian_armstrong"
+    "tier10k,whale_alert,lookonchain,glassnodealerts,"
+    "elonmusk,saylor,VitalikButerin,brian_armstrong"
 )
+DEFAULT_X_SHARED_CACHE_PATH = "/share/ai_trading_sim_x_cache.json"
 
 
 @dataclass
@@ -41,7 +44,17 @@ class Settings:
     options_source: str
     x_bearer_token: str = ""
     x_accounts: str = DEFAULT_X_ACCOUNTS
-    x_poll_interval_minutes: int = 20
+    x_poll_interval_minutes: int = 30
+    trading_profile: str = "multi_asset"
+    spot_long_only: bool = False
+    max_position_equity_pct: float = 0.20
+    fee_rate: float = 0.0010
+    slippage_rate: float = 0.0002
+    risk_off_skip_empty: bool = False
+    x_shared_cache_path: Path = Path(DEFAULT_X_SHARED_CACHE_PATH)
+    ha_entity_prefix: str = "ai_trading_sim"
+    ha_friendly_prefix: str = "AI Trading"
+    app_title: str = "AI Trading Sim"
 
 
 def _resolve_data_dir() -> Path:
@@ -118,17 +131,24 @@ def load_settings() -> Settings:
     options = _read_options_json(options_path)
     source = str(options_path) if options else "env/.env"
 
+    raw_profile = str(
+        _pick(options, "trading_profile", "TRADING_PROFILE", DEFAULT_TRADING_PROFILE, str)
+    ).strip().lower()
+    profile = "coinbase_spot" if "coinbase" in raw_profile else "multi_asset"
+    is_coinbase = profile == "coinbase_spot"
+
     log_level = str(
         _pick(options, "log_level", "LOG_LEVEL", "info", str)
     ).strip().lower()
     if log_level not in {"debug", "info", "warning", "error", "critical"}:
         log_level = "info"
 
+    default_thinking = "MEDIUM" if is_coinbase else "HIGH"
     thinking_level = str(
-        _pick(options, "thinking_level", "THINKING_LEVEL", "HIGH", str)
+        _pick(options, "thinking_level", "THINKING_LEVEL", default_thinking, str)
     ).strip().upper()
     if thinking_level not in {"LOW", "MEDIUM", "HIGH"}:
-        thinking_level = "HIGH"
+        thinking_level = default_thinking
 
     monitor_seconds = max(
         60,
@@ -136,18 +156,80 @@ def load_settings() -> Settings:
     )
     cycle_minutes = max(
         5,
-        min(240, _pick(options, "cycle_interval_minutes", "CYCLE_INTERVAL_MINUTES", 20, int)),
+        min(
+            240,
+            _pick(
+                options,
+                "cycle_interval_minutes",
+                "CYCLE_INTERVAL_MINUTES",
+                30 if is_coinbase else 20,
+                int,
+            ),
+        ),
     )
     shortlist_max = max(
         4,
-        min(12, _pick(options, "shortlist_max_assets", "SHORTLIST_MAX_ASSETS", 8, int)),
+        min(
+            12,
+            _pick(
+                options,
+                "shortlist_max_assets",
+                "SHORTLIST_MAX_ASSETS",
+                6 if is_coinbase else 8,
+                int,
+            ),
+        ),
     )
 
+    default_exchange = "coinbase" if is_coinbase else "auto"
     crypto_exchange = str(
-        _pick(options, "crypto_exchange", "CRYPTO_EXCHANGE", "auto", str)
+        _pick(options, "crypto_exchange", "CRYPTO_EXCHANGE", default_exchange, str)
     ).strip().lower()
-    if crypto_exchange not in {"auto", "binance", "kraken", "kucoin"}:
-        crypto_exchange = "auto"
+    if crypto_exchange not in {"auto", "coinbase", "binance", "kraken", "kucoin"}:
+        crypto_exchange = default_exchange
+
+    max_pos_pct = max(
+        0.02,
+        min(
+            0.50,
+            _pick(
+                options,
+                "max_position_equity_pct",
+                "MAX_POSITION_EQUITY_PCT",
+                0.12 if is_coinbase else 0.20,
+                float,
+            ),
+        ),
+    )
+    fee_rate = max(
+        0.0,
+        min(
+            0.02,
+            _pick(options, "fee_rate", "FEE_RATE", 0.0040 if is_coinbase else 0.0010, float),
+        ),
+    )
+    slippage_rate = max(
+        0.0,
+        min(
+            0.01,
+            _pick(
+                options,
+                "slippage_rate",
+                "SLIPPAGE_RATE",
+                0.0005 if is_coinbase else 0.0002,
+                float,
+            ),
+        ),
+    )
+    x_cache_raw = str(
+        _pick(
+            options,
+            "x_shared_cache_path",
+            "X_SHARED_CACHE_PATH",
+            DEFAULT_X_SHARED_CACHE_PATH,
+            str,
+        )
+    ).strip() or DEFAULT_X_SHARED_CACHE_PATH
 
     return Settings(
         gemini_api_key=str(_pick(options, "gemini_api_key", "GEMINI_API_KEY", "", str)).strip(),
@@ -157,11 +239,23 @@ def load_settings() -> Settings:
         thinking_level=thinking_level,
         daily_api_cost_limit_eur=max(
             0.05,
-            _pick(options, "daily_api_cost_limit_eur", "DAILY_API_COST_LIMIT_EUR", 1.50, float),
+            _pick(
+                options,
+                "daily_api_cost_limit_eur",
+                "DAILY_API_COST_LIMIT_EUR",
+                1.00 if is_coinbase else 1.50,
+                float,
+            ),
         ),
         initial_capital_usd=max(
             100.0,
-            _pick(options, "initial_capital_usd", "INITIAL_CAPITAL_USD", 10000.0, float),
+            _pick(
+                options,
+                "initial_capital_usd",
+                "INITIAL_CAPITAL_USD",
+                1000.0 if is_coinbase else 10000.0,
+                float,
+            ),
         ),
         cycle_interval_minutes=cycle_minutes,
         monitor_interval_seconds=monitor_seconds,
@@ -187,11 +281,29 @@ def load_settings() -> Settings:
         ),
         max_same_class_positions=max(
             1,
-            min(5, _pick(options, "max_same_class_positions", "MAX_SAME_CLASS_POSITIONS", 2, int)),
+            min(
+                5,
+                _pick(
+                    options,
+                    "max_same_class_positions",
+                    "MAX_SAME_CLASS_POSITIONS",
+                    5 if is_coinbase else 2,
+                    int,
+                ),
+            ),
         ),
         earnings_blackout_hours=max(
             0,
-            min(168, _pick(options, "earnings_blackout_hours", "EARNINGS_BLACKOUT_HOURS", 48, int)),
+            min(
+                168,
+                _pick(
+                    options,
+                    "earnings_blackout_hours",
+                    "EARNINGS_BLACKOUT_HOURS",
+                    0 if is_coinbase else 48,
+                    int,
+                ),
+            ),
         ),
         x_bearer_token=str(
             _pick(options, "x_bearer_token", "X_BEARER_TOKEN", "", str)
@@ -202,8 +314,20 @@ def load_settings() -> Settings:
         or DEFAULT_X_ACCOUNTS,
         x_poll_interval_minutes=max(
             10,
-            min(120, _pick(options, "x_poll_interval_minutes", "X_POLL_INTERVAL_MINUTES", 20, int)),
+            min(120, _pick(options, "x_poll_interval_minutes", "X_POLL_INTERVAL_MINUTES", 30, int)),
         ),
+        trading_profile=profile,
+        spot_long_only=_pick_bool(options, "spot_long_only", "SPOT_LONG_ONLY", is_coinbase),
+        max_position_equity_pct=max_pos_pct,
+        fee_rate=fee_rate,
+        slippage_rate=slippage_rate,
+        risk_off_skip_empty=_pick_bool(
+            options, "risk_off_skip_empty", "RISK_OFF_SKIP_EMPTY", is_coinbase
+        ),
+        x_shared_cache_path=Path(x_cache_raw),
+        ha_entity_prefix="ai_trading_sim_coinbase" if is_coinbase else "ai_trading_sim",
+        ha_friendly_prefix="Coinbase Spot" if is_coinbase else "AI Trading",
+        app_title="AI Trading Sim - Coinbase Spot" if is_coinbase else "AI Trading Sim",
         log_level=log_level,
         data_dir=data_dir,
         options_source=source,

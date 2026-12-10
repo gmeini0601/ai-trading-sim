@@ -22,7 +22,7 @@ from app.settings import configure_logging, load_settings
 from app.trading_engine import TradingEngine, calc_unrealized_pnl
 from app.universe import ASSET_MAP, ASSET_UNIVERSE
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
@@ -39,6 +39,11 @@ trading_engine = TradingEngine(
     trailing_stop_enabled=settings.trailing_stop_enabled,
     max_same_class_positions=settings.max_same_class_positions,
     earnings_blackout_hours=settings.earnings_blackout_hours,
+    spot_long_only=settings.spot_long_only,
+    max_position_equity_pct=settings.max_position_equity_pct,
+    fee_rate=settings.fee_rate,
+    slippage_rate=settings.slippage_rate,
+    asset_map=market_data._asset_map,
 )
 ai_trader = AITrader(settings)
 analytics = AnalyticsService(db, trading_engine, settings)
@@ -63,8 +68,10 @@ class UpdateSlTpRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logger.info(
-        "AI Trading Sim v%s startet (Datenverzeichnis=%s, Optionen=%s)",
+        "%s v%s startet (Profil=%s, Datenverzeichnis=%s, Optionen=%s)",
+        settings.app_title,
         APP_VERSION,
+        settings.trading_profile,
         settings.data_dir,
         settings.options_source,
     )
@@ -74,11 +81,11 @@ async def lifespan(_: FastAPI):
     finally:
         await scheduler.stop()
         db.close()
-        logger.info("AI Trading Sim sauber beendet.")
+        logger.info("%s sauber beendet.", settings.app_title)
 
 
 app = FastAPI(
-    title="AI Trading Sim",
+    title=settings.app_title,
     version=APP_VERSION,
     description="KI-Paper-Trading-Simulation (Home Assistant Add-on)",
     lifespan=lifespan,
@@ -109,6 +116,7 @@ async def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
         "version": APP_VERSION,
+        "trading_profile": settings.trading_profile,
         "sqlite_journal_mode": db.get_pragma("journal_mode"),
         "paused": trading_engine.is_paused(),
         "cycle_running": scheduler.is_cycle_running,
@@ -126,14 +134,29 @@ async def get_dashboard() -> dict[str, Any]:
     }
     payload = analytics.get_dashboard_payload(spots)
     payload["macro_regime"] = market_data.macro_regime
+    if settings.x_bearer_token:
+        x_mode = "api"
+    elif settings.x_shared_cache_path.exists():
+        x_mode = "shared_cache"
+    else:
+        x_mode = "off"
     payload["system"]["version"] = APP_VERSION
+    payload["system"]["trading_profile"] = settings.trading_profile
+    payload["system"]["app_title"] = settings.app_title
+    payload["system"]["spot_long_only"] = settings.spot_long_only
+    payload["system"]["max_position_equity_pct"] = settings.max_position_equity_pct
+    payload["system"]["fee_rate"] = settings.fee_rate
+    payload["system"]["slippage_rate"] = settings.slippage_rate
+    payload["system"]["universe_count"] = len(market_data._universe)
+    payload["system"]["risk_off_skip_empty"] = settings.risk_off_skip_empty
     payload["system"]["cycle_running"] = scheduler.is_cycle_running
     payload["system"]["last_market_update"] = market_data.last_snapshot_at
     payload["system"]["eurusd_rate"] = market_data.last_eurusd_rate
     payload["system"]["trailing_stop_enabled"] = settings.trailing_stop_enabled
     payload["system"]["max_same_class_positions"] = settings.max_same_class_positions
     payload["system"]["earnings_blackout_hours"] = settings.earnings_blackout_hours
-    payload["system"]["x_social_enabled"] = bool(settings.x_bearer_token)
+    payload["system"]["x_social_enabled"] = x_mode != "off"
+    payload["system"]["x_social_mode"] = x_mode
     payload["system"]["ha_bridge_connected"] = ha_bridge.is_available
     return payload
 
@@ -203,7 +226,8 @@ async def update_position_sl_tp(position_id: int, body: UpdateSlTpRequest) -> di
 @app.get("/api/chart/{symbol:path}")
 async def get_asset_chart(symbol: str) -> dict[str, Any]:
     clean_symbol = symbol.strip()
-    if clean_symbol not in ASSET_MAP:
+    spec = market_data._asset_map.get(clean_symbol)
+    if spec is None:
         raise HTTPException(status_code=404, detail=f"Asset '{clean_symbol}' nicht gefunden.")
 
     bars = await market_data.get_chart_series(clean_symbol)
@@ -219,8 +243,8 @@ async def get_asset_chart(symbol: str) -> dict[str, Any]:
     snap = market_data.latest_snapshots.get(clean_symbol) or {}
     return {
         "asset": clean_symbol,
-        "name": ASSET_MAP[clean_symbol].name,
-        "asset_class": ASSET_MAP[clean_symbol].asset_class,
+        "name": spec.name,
+        "asset_class": spec.asset_class,
         "price_usd": snap.get("price_usd"),
         "bars": bars,
         "open_position": open_pos,
@@ -264,7 +288,7 @@ async def get_universe() -> dict[str, Any]:
     snaps = market_data.latest_snapshots
     news_counts = news_aggregator.get_recent_news_counts(hours=24)
     assets: list[dict[str, Any]] = []
-    for spec in ASSET_UNIVERSE:
+    for spec in market_data._universe:
         snap = snaps.get(spec.symbol, {})
         tf1h = (snap.get("timeframes") or {}).get("1h") or {}
         tf15m = (snap.get("timeframes") or {}).get("15m") or {}
@@ -355,18 +379,20 @@ async def trigger_review() -> dict[str, Any]:
 @app.get("/api/export/trades.csv")
 async def export_trades_csv() -> Response:
     csv_text = analytics.export_trades_csv()
+    prefix = settings.ha_entity_prefix or "ai_trading_sim"
     return Response(
         content=("\ufeff" + csv_text).encode("utf-8"),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="ai_trading_sim_trades.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{prefix}_trades.csv"'},
     )
 
 
 @app.get("/api/export/trades.json")
 async def export_trades_json() -> PlainTextResponse:
     json_text = analytics.export_trades_json()
+    prefix = settings.ha_entity_prefix or "ai_trading_sim"
     return PlainTextResponse(
         content=json_text,
         media_type="application/json; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="ai_trading_sim_trades.json"'},
+        headers={"Content-Disposition": f'attachment; filename="{prefix}_trades.json"'},
     )

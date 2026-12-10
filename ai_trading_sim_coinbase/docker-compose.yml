@@ -1,0 +1,25 @@
+services:
+  ai-trading-sim-coinbase:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ai-trading-sim-coinbase
+    restart: unless-stopped
+    ports:
+      - "8098:8098"
+    volumes:
+      - ./data:/data
+      - ../shared:/share
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATA_DIR=/data
+      - TRADING_PROFILE=coinbase_spot
+      - TZ=Europe/Berlin
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8098/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

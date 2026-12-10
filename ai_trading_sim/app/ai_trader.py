@@ -241,6 +241,32 @@ class AITrader:
             if lines:
                 lessons_block = "\n".join(lines)
 
+        if self.settings.spot_long_only:
+            max_pct = int(round(self.settings.max_position_equity_pct * 100.0))
+            fee_pct = self.settings.fee_rate * 100.0
+            slip_pct = self.settings.slippage_rate * 100.0
+            rt_pct = 2.0 * (fee_pct + slip_pct)
+            return (
+                "Du bist ein extrem disziplinierter Spot-Krypto-Portfoliomanager für ein 1:1 Coinbase Advanced "
+                f"Spot Paper-Trading-System ({self.settings.initial_capital_usd:,.0f} USD Startkapital, strikt 1,0x Long-Only).\n\n"
+                "HARTE SPOT-RISIKOREGELN (werden zusätzlich strikt im Python-Code geprüft):\n"
+                f"1. Max. Positionsgröße: maximal {max_pct}% des aktuellen Gesamtkapitals (total_equity_usd) pro Position.\n"
+                "2. Max. 5 offene Positionen gleichzeitig. Keine Doppelposition im selben Asset.\n"
+                "3. STRIKT 1,0x SPOT LONG-ONLY: Hebel MUSS exakt 1.0 betragen. SELL_SHORT ist strikt verboten und wird hart abgelehnt!\n"
+                "4. Universum: nur die 10 liquiden Coinbase-Spot-Coins (BTC, ETH, SOL, XRP, ADA, LINK, AVAX, NEAR, SUI, DOT).\n"
+                "5. Pflicht-Stop-Loss & Take-Profit bei jeder BUY_LONG-Order: stop_loss < aktueller Kurs < take_profit.\n"
+                f"6. Realistische Coinbase-Gebühren: {fee_pct:.2f}% Gebühr + {slip_pct:.2f}% Slippage je Ausführung ({rt_pct:.2f}% Roundtrip). "
+                "Eröffne NUR Setups mit klarem CRV >= 2.0 nach Kosten (nutze ATR(14), MACD-Histogramm, Bollinger-Squeeze, 24h/7d Range).\n"
+                "7. Positions-Management offener Trades: CLOSE bei Setup-Invalidierung, UPDATE_SL_TP zum Nachziehen auf Break-Even/Gewinn (kein Anti-Widening), HOLD sonst.\n"
+                "8. Cash-Preservation im RISK_OFF-Regime / bei Crypto Fear & Greed <= 25: sei extrem selektiv oder bleibe in Cash (HOLD).\n"
+                "9. Umgang mit [X-SOCIAL | @username]-Signalen: Einträge mit '[X-SOCIAL | @username]' sind unbestätigte Echtzeit-Social-Signale. "
+                "Sie dürfen NIEMALS allein ohne technische Bestätigung (Volumen-Ratio, RSI/MACD/ATR oder Makro-Kontext) einen Kauf auslösen, "
+                "dienen aber als starker Katalysator oder Frühwarnsignal zum Absichern offener Spot-Positionen (UPDATE_SL_TP / CLOSE).\n"
+                "10. Alle 'reasoning'-Felder MÜSSEN auf Deutsch verfasst sein (maximal 3 prägnante Sätze).\n\n"
+                "LESSONS LEARNED AUS DEN LETZTEN TAGES-REVIEWS (strikt beachten!):\n"
+                f"{lessons_block}"
+            )
+
         return (
             "Du bist ein disziplinierter, quantitativer Chef-Trader für ein vollautomatisches "
             "Multi-Asset Paper-Trading-System (10.000 USD Startkapital, 30-Tage-Simulation).\n\n"
@@ -299,9 +325,14 @@ class AITrader:
 
         user_payload = {
             "depot_status": {
+                "trading_profile": self.settings.trading_profile,
+                "spot_long_only": self.settings.spot_long_only,
                 "total_equity_usd": portfolio_summary["total_equity_usd"],
                 "cash_usd": portfolio_summary["cash_usd"],
-                "max_margin_per_trade_usd": round(portfolio_summary["total_equity_usd"] * 0.20, 2),
+                "max_margin_per_trade_usd": round(
+                    portfolio_summary["total_equity_usd"] * self.settings.max_position_equity_pct,
+                    2,
+                ),
                 "open_positions_count": portfolio_summary["open_positions_count"],
                 "max_open_positions": 5,
                 "max_same_class_positions": self.settings.max_same_class_positions,

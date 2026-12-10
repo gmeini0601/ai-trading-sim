@@ -1,0 +1,65 @@
+name: "AI Trading Sim - Coinbase Spot"
+version: "1.3.0"
+slug: "ai_trading_sim_coinbase"
+description: "1:1 Coinbase Advanced Spot KI-Paper-Trading-Simulation (1.0x Long-Only, 10 liquide Spot-Coins, 0,40% Gebühr, RISK_OFF-Sparmodus & Shared X-Cache)."
+arch:
+  - aarch64
+  - amd64
+init: true
+startup: application
+boot: auto
+stage: stable
+homeassistant_api: true
+map:
+  - share:rw
+ingress: true
+ingress_port: 8098
+panel_icon: mdi:bitcoin
+panel_title: "Coinbase Spot"
+panel_admin: false
+ports:
+  8098/tcp: null
+ports_description:
+  8098/tcp: "Optionaler direkter Web-UI Port (für Zugriff ohne Home Assistant Ingress)"
+watchdog: "http://[HOST]:8098/api/health"
+backup: hot
+options:
+  gemini_model: "gemini-3.1-pro-preview"
+  thinking_level: "MEDIUM"
+  daily_api_cost_limit_eur: 1.00
+  initial_capital_usd: 1000.0
+  cycle_interval_minutes: 30
+  monitor_interval_seconds: 60
+  shortlist_max_assets: 6
+  crypto_exchange: "coinbase"
+  review_timezone: "Europe/Berlin"
+  simulation_days: 30
+  ha_notifications_enabled: true
+  ha_notify_service: "notify"
+  trailing_stop_enabled: true
+  max_same_class_positions: 5
+  x_bearer_token: ""
+  x_accounts: "tier10k,whale_alert,lookonchain,glassnodealerts,elonmusk,saylor,VitalikButerin,brian_armstrong"
+  x_poll_interval_minutes: 30
+  log_level: "info"
+schema:
+  gemini_api_key: "password?"
+  gemini_model: str
+  thinking_level: "list(LOW|MEDIUM|HIGH)"
+  daily_api_cost_limit_eur: "float(0.05,100.0)"
+  initial_capital_usd: "float(100.0,1000000.0)"
+  cycle_interval_minutes: "int(5,240)"
+  monitor_interval_seconds: "int(60,120)"
+  shortlist_max_assets: "int(4,10)"
+  crypto_exchange: "list(auto|coinbase|kraken|kucoin|binance)"
+  cryptopanic_api_key: "password?"
+  review_timezone: str
+  simulation_days: "int(1,365)"
+  ha_notifications_enabled: bool
+  ha_notify_service: str
+  trailing_stop_enabled: bool
+  max_same_class_positions: "int(1,5)"
+  x_bearer_token: "password?"
+  x_accounts: "str?"
+  x_poll_interval_minutes: "int(10,120)"
+  log_level: "list(debug|info|warning|error)"

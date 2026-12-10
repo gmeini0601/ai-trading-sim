@@ -155,7 +155,7 @@ class TradingScheduler:
             pnl = float(ev.get("net_pnl_usd", 0.0))
             sign = "+" if pnl >= 0 else ""
             await self.ha_bridge.send_notification(
-                title=f"AI Trading Sim: {ev.get('close_reason')} ({ev.get('asset')})",
+                title=f"{self.settings.app_title}: {ev.get('close_reason')} ({ev.get('asset')})",
                 message=(
                     f"{ev.get('side')} {ev.get('asset')} geschlossen @ ${ev.get('exit_price')} | "
                     f"Netto-PnL: {sign}${pnl:.2f} ({ev.get('return_on_margin_pct', 0.0):+.2f}%)"
@@ -223,12 +223,54 @@ class TradingScheduler:
                 summary = self.engine.get_portfolio_summary(spots)
                 unseen_by_asset, unseen_hashes = self.news.get_unseen_news_by_asset(hours=24)
 
+                # KI-Sparmodus im Crash-/RISK_OFF-Regime (wenn 0 Positionen offen sind)
+                macro = self.market_data.macro_regime or {}
+                regime_name = str(macro.get("regime") or "NEUTRAL").upper()
+                fng_val = macro.get("fear_greed_value")
+                try:
+                    is_crash_fng = fng_val is not None and int(fng_val) <= 15
+                except (TypeError, ValueError):
+                    is_crash_fng = False
+
+                if self.settings.risk_off_skip_empty and len(open_positions) == 0 and (
+                    regime_name == "RISK_OFF" or is_crash_fng
+                ):
+                    skip_msg = "RISK_OFF – Spot-Long-Only wartet in Cash"
+                    logger.info(
+                        "%s (Regime=%s, Crypto F&G=%s, 0 offene Positionen, 0.00 € Kosten)",
+                        skip_msg,
+                        regime_name,
+                        fng_val,
+                    )
+                    duration_ms = int((time.monotonic() - started_ms) * 1000)
+                    cycle_id = self._insert_cycle_record(
+                        timestamp=now_iso,
+                        trigger_source=trigger_source,
+                        status="RISK_OFF_SKIP",
+                        model_used=self.settings.gemini_model,
+                        shortlist=[],
+                        decisions=[],
+                        executed=[],
+                        rejected=[],
+                        usage={},
+                        duration_ms=duration_ms,
+                        error_message=skip_msg,
+                    )
+                    await self.sync_ha_sensors(spots)
+                    return {
+                        "id": cycle_id,
+                        "status": "RISK_OFF_SKIP",
+                        "cost_eur": 0.0,
+                        "message": skip_msg,
+                    }
+
                 shortlist = build_shortlist(
                     snapshots=snapshots,
                     open_positions=open_positions,
                     unseen_news_by_asset=unseen_by_asset,
                     max_assets=self.settings.shortlist_max_assets,
                     trigger_source=trigger_source,
+                    asset_map=self.engine.asset_map,
                 )
 
                 if not shortlist:

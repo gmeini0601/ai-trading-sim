@@ -90,6 +90,78 @@ def _group_trade_stats(trades: list[dict[str, Any]], key: str, ordered_keys: lis
     return rows
 
 
+def compute_spot_long_benchmark(
+    trades: list[dict[str, Any]],
+    initial_capital_usd: float,
+    spot_fee_rate: float = 0.004,
+) -> dict[str, Any]:
+    """
+    Evaluate all closed CRYPTO LONG trades normalized to 1.0x Spot sizing (margin_usd)
+    with realistic 0.40% fee per order (~0.80% roundtrip) as a Coinbase/BSDEX Spot benchmark.
+    """
+    crypto_longs = [
+        t
+        for t in trades
+        if str(t.get("asset_class", "")).upper() == "CRYPTO"
+        and str(t.get("side", "")).upper() == "LONG"
+    ]
+
+    count = 0
+    wins = 0
+    total_net_1x = 0.0
+    total_ret_pct_1x = 0.0
+    actual_leveraged_net = 0.0
+
+    for t in crypto_longs:
+        margin_usd = float(t.get("margin_usd") or 0.0)
+        if margin_usd <= 0:
+            continue
+        entry_px = float(t.get("entry_price") or 0.0)
+        exit_px = float(t.get("exit_price") or 0.0)
+        lev = max(1.0, float(t.get("leverage") or 1.0))
+
+        if entry_px > 0 and exit_px > 0:
+            qty_1x = margin_usd / entry_px
+            gross_1x = (exit_px - entry_px) * qty_1x
+        else:
+            gross_1x = float(t.get("gross_pnl_usd") or 0.0) / lev
+
+        entry_fee_1x = margin_usd * spot_fee_rate
+        exit_notional_1x = max(0.0, margin_usd + gross_1x)
+        exit_fee_1x = exit_notional_1x * spot_fee_rate
+        returned_1x = max(0.0, margin_usd + gross_1x - exit_fee_1x)
+        net_1x = returned_1x - margin_usd - entry_fee_1x
+        ret_pct_1x = (net_1x / margin_usd) * 100.0
+
+        count += 1
+        if net_1x > 0:
+            wins += 1
+        total_net_1x += net_1x
+        total_ret_pct_1x += ret_pct_1x
+        actual_leveraged_net += float(t.get("net_pnl_usd") or 0.0)
+
+    win_rate_pct = round((wins / count) * 100.0, 1) if count > 0 else 0.0
+    net_pnl_usd = round(total_net_1x, 2)
+    net_pnl_pct = (
+        round((total_net_1x / initial_capital_usd) * 100.0, 2)
+        if initial_capital_usd > 0
+        else 0.0
+    )
+    avg_return_per_trade_pct = round(total_ret_pct_1x / count, 2) if count > 0 else 0.0
+
+    return {
+        "trades_count": count,
+        "wins": wins,
+        "losses": count - wins,
+        "win_rate_pct": win_rate_pct,
+        "net_pnl_usd": net_pnl_usd,
+        "net_pnl_pct": net_pnl_pct,
+        "avg_return_per_trade_pct": avg_return_per_trade_pct,
+        "spot_fee_pct_per_order": round(spot_fee_rate * 100.0, 2),
+        "actual_crypto_long_pnl_usd": round(actual_leveraged_net, 2),
+    }
+
+
 class AnalyticsService:
     """Computes portfolio KPIs, benchmarks, risk metrics, breakdowns, and exports."""
 
@@ -226,10 +298,16 @@ class AnalyticsService:
 
         total_fees = sum(float(t.get("fees_usd", 0.0)) for t in trades)
         total_slippage = sum(float(t.get("slippage_usd", 0.0)) for t in trades)
+        initial_cap = float(
+            self.db.get_state("initial_capital_usd", str(self.settings.initial_capital_usd))
+            or self.settings.initial_capital_usd
+        )
+        spot_long_benchmark = compute_spot_long_benchmark(trades, initial_cap)
 
         return {
             "by_asset_class": by_asset_class,
             "by_side": by_side,
+            "spot_long_benchmark": spot_long_benchmark,
             "cost_drag": {
                 "total_fees_usd": round(total_fees, 2),
                 "total_slippage_usd": round(total_slippage, 2),

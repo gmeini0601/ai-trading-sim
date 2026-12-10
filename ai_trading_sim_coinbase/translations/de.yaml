@@ -1,0 +1,63 @@
+configuration:
+  gemini_api_key:
+    name: "Google Gemini API-Key"
+    description: "API-Key aus Google AI Studio. Wird niemals im Code gespeichert."
+  gemini_model:
+    name: "Gemini Modell-ID"
+    description: "Z. B. gemini-3.1-pro-preview oder gemini-2.5-pro."
+  thinking_level:
+    name: "Thinking-Tiefe"
+    description: "Denktiefe für den Spot-Chef-Trader (Standard: MEDIUM zur Kostenoptimierung)."
+  daily_api_cost_limit_eur:
+    name: "Tages-API-Kostenlimit (EUR)"
+    description: "Pausiert KI-Zyklen für den Rest des Tages bei Erreichen dieses Budgets (Standard: 1,00 €)."
+  initial_capital_usd:
+    name: "Virtuelles Startkapital (USD)"
+    description: "Startkapital für die 1:1 Coinbase Advanced Spot Simulation (Standard: 1.000 USD, max. 12% = 120 USD je Position)."
+  cycle_interval_minutes:
+    name: "Analyse-Intervall (Minuten)"
+    description: "Intervall für Marktdaten, Screener und Chef-Trader (Standard: 30 Min., inkl. RISK_OFF KI-Sparmodus)."
+  monitor_interval_seconds:
+    name: "SL/TP-Monitor-Intervall (Sekunden)"
+    description: "Prüfintervall für offene Spot-Positionen (60–120 Sekunden)."
+  shortlist_max_assets:
+    name: "Max. Shortlist-Größe"
+    description: "Maximale Anzahl Coins für den KI-Prompt (Standard: 6 aus 10 Coinbase Spot Coins)."
+  crypto_exchange:
+    name: "Krypto-Börse (ccxt Public API)"
+    description: "coinbase (Standard) nutzt Coinbase Public API mit automatischem Fallback auf Kraken/KuCoin/Binance."
+  cryptopanic_api_key:
+    name: "CryptoPanic API-Key (optional)"
+    description: "Optionaler API-Key für Krypto-News-Feeds."
+  review_timezone:
+    name: "Zeitzone für Tages-Review (23:55 Uhr)"
+    description: "IANA-Zeitzone für das tägliche Fehler-Review (Standard: Europe/Berlin)."
+  simulation_days:
+    name: "Simulationsdauer (Tage)"
+    description: "Zielhorizont der Simulation (Standard: 30 Tage)."
+  ha_notifications_enabled:
+    name: "HA Push-Benachrichtigungen aktivieren"
+    description: "Sendet Alerts bei Spot-Kauf, SL/TP/Trailing-Close und 23:55-Review."
+  ha_notify_service:
+    name: "HA Notify-Dienst (kommagetrennt möglich)"
+    description: "Dienstname unter notify.* (z. B. notify oder mobile_app_s24_ralf)."
+  trailing_stop_enabled:
+    name: "Automatischer Break-Even & ATR Trailing-Stop"
+    description: "Zieht den Stop-Loss im Gewinn automatisch nach Break-Even (+1,5x ATR, deckt 0,90% Roundtrip-Kosten) bzw. Trailing (+2,2x ATR)."
+  max_same_class_positions:
+    name: "Max. gleichzeitige Spot-Long-Positionen"
+    description: "Erlaubte gleichzeitige Krypto-Long-Positionen im reinen Spot-Universum (Standard: 5)."
+  x_bearer_token:
+    name: "X (Twitter) Bearer Token (optional — leer lassen für kostenlosen /share-Cache!)"
+    description: "Leer lassen, um automatisch kostenlos die Signale aus /share/ai_trading_sim_x_cache.json der Haupt-Instanz mitzulesen."
+  x_accounts:
+    name: "X (Twitter) Accounts (falls eigenes Token gesetzt)"
+    description: "Konten für eigene X API v2 Abfrage (Standard: tier10k,whale_alert,lookonchain,glassnodealerts,...)."
+  x_poll_interval_minutes:
+    name: "X Abfrage-Intervall (Minuten)"
+    description: "Mindestabstand zwischen eigenen X-API-Abrufen (Standard: 30 Min.)."
+  log_level:
+    name: "Log-Level"
+    description: "Detailgrad der Systemprotokolle."
+network:
+  8098/tcp: "Direkter HTTP-Zugriff auf das Coinbase Spot Dashboard (optional neben Ingress)"

@@ -21,10 +21,8 @@ except ImportError:
 
 from app.settings import Settings
 from app.universe import (
-    ASSET_MAP,
-    ASSET_UNIVERSE,
-    CRYPTO_ASSETS,
-    YFINANCE_ASSETS,
+    ALL_KNOWN_ASSET_MAP,
+    get_universe_for_profile,
     is_market_open,
     round_price,
 )
@@ -236,6 +234,9 @@ class MarketDataService:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self._universe, self._asset_map = get_universe_for_profile(settings.trading_profile)
+        self._crypto_assets = tuple(a for a in self._universe if a.source == "ccxt")
+        self._yf_assets = tuple(a for a in self._universe if a.source == "yfinance")
         self._eurusd_rate: float = 1.08
         self._eurusd_fetched_at: float = 0.0
         self._ccxt_clients: dict[str, ccxt.Exchange] = {}
@@ -281,7 +282,9 @@ class MarketDataService:
 
     def _exchange_order(self) -> list[str]:
         pref = self.settings.crypto_exchange
-        base_order = ["kraken", "kucoin", "binance"]
+        if pref == "coinbase":
+            return ["coinbase", "kraken", "kucoin", "binance"]
+        base_order = ["kraken", "kucoin", "binance", "coinbase"]
         if pref in base_order:
             return [pref] + [e for e in base_order if e != pref]
         return base_order
@@ -295,9 +298,18 @@ class MarketDataService:
         return self._ccxt_clients[exchange_id]
 
     def _resolve_ccxt_symbol(self, client: ccxt.Exchange, canonical_symbol: str) -> str | None:
+        base, quote = canonical_symbol.split("/")
+        ex_id = getattr(client, "id", "")
+        if ex_id in ("coinbase", "coinbaseexchange"):
+            if quote == "USDT" and f"{base}/USD" in client.markets:
+                return f"{base}/USD"
+            if canonical_symbol in client.markets:
+                return canonical_symbol
+            if f"{base}/USDC" in client.markets:
+                return f"{base}/USDC"
+            return None
         if canonical_symbol in client.markets:
             return canonical_symbol
-        base, quote = canonical_symbol.split("/")
         if quote == "USDT" and f"{base}/USD" in client.markets:
             return f"{base}/USD"
         return None
@@ -381,20 +393,22 @@ class MarketDataService:
             _fetch_fng(),
         )
 
-        spy_snap = self._latest_snapshots.get("SPY") or {}
-        spy_px = _safe_float(spy_snap.get("price_usd"))
-        spy_ema50 = _safe_float(((spy_snap.get("timeframes") or {}).get("1h") or {}).get("ema_50"))
-        spy_below_ema50 = bool(spy_px and spy_ema50 and spy_px < spy_ema50)
+        ref_snap = self._latest_snapshots.get("SPY") or self._latest_snapshots.get("BTC/USDT") or {}
+        ref_px = _safe_float(ref_snap.get("price_usd"))
+        ref_ema50 = _safe_float(((ref_snap.get("timeframes") or {}).get("1h") or {}).get("ema_50"))
+        ref_below_ema50 = bool(ref_px and ref_ema50 and ref_px < ref_ema50)
 
         regime = "NEUTRAL"
-        if (vix_val is not None and vix_val >= 25.0) or (
-            fng_val is not None and fng_val <= 25 and spy_below_ema50
+        if (
+            (vix_val is not None and vix_val >= 25.0)
+            or (fng_val is not None and fng_val <= 25 and ref_below_ema50)
+            or (self.settings.trading_profile == "coinbase_spot" and fng_val is not None and fng_val <= 15)
         ):
             regime = "RISK_OFF"
         elif (
             (vix_val is None or vix_val < 18.5)
             and (fng_val is None or fng_val >= 48)
-            and not spy_below_ema50
+            and not ref_below_ema50
         ):
             regime = "RISK_ON"
 
@@ -412,7 +426,7 @@ class MarketDataService:
             "dxy": round(dxy_val, 2) if dxy_val is not None else None,
             "fear_greed_value": fng_val,
             "fear_greed_label": fng_label,
-            "spy_above_ema50": not spy_below_ema50 if (spy_px and spy_ema50) else None,
+            "spy_above_ema50": not ref_below_ema50 if (ref_px and ref_ema50) else None,
             "summary_de": " · ".join(parts) if parts else "Keine Makro-Indikatoren verfügbar",
             "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         }
@@ -420,11 +434,12 @@ class MarketDataService:
         return self._macro_regime
 
     async def refresh_earnings_dates(self, force: bool = False) -> dict[str, str | None]:
+        stock_syms = [a.symbol for a in self._yf_assets if a.asset_class == "STOCKS"]
+        if not stock_syms:
+            return {}
         now = time.monotonic()
         if not force and self._earnings_cache and (now - self._earnings_fetched_at) < 21600:
             return self._earnings_cache
-
-        stock_syms = [a.symbol for a in YFINANCE_ASSETS if a.asset_class == "STOCKS"]
 
         def _fetch_one(sym: str) -> tuple[str, str | None]:
             try:
@@ -553,12 +568,12 @@ class MarketDataService:
             self._recent_ohlcv_1h[symbol] = bars
 
     async def get_chart_series(self, symbol: str) -> list[dict[str, Any]]:
-        if symbol not in ASSET_MAP:
+        spec = self._asset_map.get(symbol)
+        if spec is None:
             return []
         if symbol in self._recent_ohlcv_1h and self._recent_ohlcv_1h[symbol]:
             return self._recent_ohlcv_1h[symbol]
 
-        spec = ASSET_MAP[symbol]
         eurusd = await self.get_eurusd_rate()
         df_1h: pd.DataFrame | None = None
         if spec.source == "ccxt":
@@ -585,7 +600,7 @@ class MarketDataService:
         eurusd_rate: float,
         source_detail: str,
     ) -> dict[str, Any] | None:
-        spec = ASSET_MAP[symbol]
+        spec = self._asset_map.get(symbol) or ALL_KNOWN_ASSET_MAP[symbol]
         fx = eurusd_rate if spec.currency == "EUR" else 1.0
 
         def _scale(df: pd.DataFrame | None) -> pd.DataFrame | None:
@@ -702,13 +717,21 @@ class MarketDataService:
             self.refresh_earnings_dates(),
         )
 
-        yf_symbols = [a.symbol for a in YFINANCE_ASSETS]
+        yf_symbols = [a.symbol for a in self._yf_assets]
         crypto_tasks = [
             asyncio.to_thread(self._fetch_single_crypto_ohlcv_sync, a.symbol)
-            for a in CRYPTO_ASSETS
+            for a in self._crypto_assets
         ]
-        yf_15m_task = asyncio.to_thread(self._fetch_yfinance_batch_sync, yf_symbols, "15m", "60d")
-        yf_1h_task = asyncio.to_thread(self._fetch_yfinance_batch_sync, yf_symbols, "1h", "6mo")
+        yf_15m_task = (
+            asyncio.to_thread(self._fetch_yfinance_batch_sync, yf_symbols, "15m", "60d")
+            if yf_symbols
+            else asyncio.sleep(0, result={})
+        )
+        yf_1h_task = (
+            asyncio.to_thread(self._fetch_yfinance_batch_sync, yf_symbols, "1h", "6mo")
+            if yf_symbols
+            else asyncio.sleep(0, result={})
+        )
 
         crypto_results, yf_15m_map, yf_1h_map = await asyncio.gather(
             asyncio.gather(*crypto_tasks, return_exceptions=True),
@@ -718,7 +741,7 @@ class MarketDataService:
 
         snapshots: dict[str, dict[str, Any]] = {}
 
-        for asset, res in zip(CRYPTO_ASSETS, crypto_results):
+        for asset, res in zip(self._crypto_assets, crypto_results):
             if isinstance(res, dict) and res:
                 snap = self._build_asset_snapshot(
                     asset.symbol,
@@ -733,7 +756,7 @@ class MarketDataService:
             else:
                 logger.warning("Krypto-Snapshot für %s fehlgeschlagen: %s", asset.symbol, res)
 
-        for asset in YFINANCE_ASSETS:
+        for asset in self._yf_assets:
             df_15m = yf_15m_map.get(asset.symbol)
             df_1h = yf_1h_map.get(asset.symbol)
             snap = self._build_asset_snapshot(
@@ -758,7 +781,7 @@ class MarketDataService:
         logger.info(
             "Marktdaten aktualisiert: %d/%d Assets geladen (EUR/USD=%.4f, Regime=%s)",
             len(snapshots),
-            len(ASSET_UNIVERSE),
+            len(self._universe),
             eurusd_rate,
             self._macro_regime.get("regime"),
         )
@@ -804,21 +827,34 @@ class MarketDataService:
                 continue
             val = _safe_float(df["close"].dropna().iloc[-1])
             if val and val > 0:
-                spec = ASSET_MAP.get(sym)
+                spec = self._asset_map.get(sym) or ALL_KNOWN_ASSET_MAP.get(sym)
                 if spec and spec.currency == "EUR":
                     val *= eurusd_rate
                 prices[sym] = round_price(val) or val
         return prices
 
     async def fetch_spot_prices(self, symbols: list[str]) -> dict[str, float]:
-        unique_syms = list(dict.fromkeys(s for s in symbols if s in ASSET_MAP))
+        unique_syms = list(
+            dict.fromkeys(s for s in symbols if (s in self._asset_map or s == "SPY"))
+        )
         if not unique_syms:
             return {}
 
-        crypto_syms = [s for s in unique_syms if ASSET_MAP[s].source == "ccxt"]
-        yf_syms = [s for s in unique_syms if ASSET_MAP[s].source == "yfinance"]
+        crypto_syms = [
+            s
+            for s in unique_syms
+            if (self._asset_map.get(s) or ALL_KNOWN_ASSET_MAP[s]).source == "ccxt"
+        ]
+        yf_syms = [
+            s
+            for s in unique_syms
+            if (self._asset_map.get(s) or ALL_KNOWN_ASSET_MAP[s]).source == "yfinance"
+        ]
 
-        needs_fx = any(ASSET_MAP[s].currency == "EUR" for s in yf_syms)
+        needs_fx = any(
+            (self._asset_map.get(s) or ALL_KNOWN_ASSET_MAP[s]).currency == "EUR"
+            for s in yf_syms
+        )
         eurusd = await self.get_eurusd_rate() if needs_fx else self._eurusd_rate
 
         crypto_task = (

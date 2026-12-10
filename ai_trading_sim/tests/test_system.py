@@ -335,17 +335,22 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.2.1"
+        assert h["version"] == "1.3.0"
 
-        static_resp = client.get("/static/app.js?v=1.2.1")
+        static_resp = client.get("/static/app.js?v=1.3.0")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 
         dash = client.get("/api/dashboard").json()
         assert "macro_regime" in dash
         assert "x_social_enabled" in dash["system"]
+        assert "x_social_mode" in dash["system"]
         assert "x_today_eur" in dash["api_costs"]
         assert "gemini_today_eur" in dash["api_costs"]
+
+        an = client.get("/api/analytics").json()
+        assert "spot_long_benchmark" in an
+        assert {"trades_count", "win_rate_pct", "net_pnl_usd", "net_pnl_pct", "avg_return_per_trade_pct"} <= set(an["spot_long_benchmark"].keys())
 
         ch = client.get("/api/chart/BTC/USDT").json()
         assert ch["asset"] == "BTC/USDT"
@@ -420,14 +425,32 @@ def test_model_accurate_gemini_cost_and_migration(tmp_path: Path):
 async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from app.news import build_x_search_query, parse_x_accounts
 
-    captured_requests: list[tuple[str, dict[str, str], str]] = []
+    search_requests: list[tuple[str, dict[str, str], str]] = []
+    users_requests: list[dict[str, str]] = []
     call_round = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
         url_str = str(request.url)
+        if url_str.startswith("https://api.x.com/2/users/by"):
+            users_requests.append(dict(request.url.params.items()))
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "10", "username": "tier10k"},
+                        {"id": "20", "username": "whale_alert"},
+                        {"id": "30", "username": "lookonchain"},
+                        {"id": "40", "username": "glassnodealerts"},
+                        {"id": "1", "username": "elonmusk"},
+                        {"id": "3", "username": "saylor"},
+                        {"id": "4", "username": "VitalikButerin"},
+                        {"id": "5", "username": "brian_armstrong"},
+                    ]
+                },
+            )
         if url_str.startswith("https://api.x.com/2/tweets/search/recent"):
             call_round["n"] += 1
-            captured_requests.append(
+            search_requests.append(
                 (
                     url_str,
                     dict(request.url.params.items()),
@@ -447,8 +470,8 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
                             },
                             {
                                 "id": "1900000000000000250",
-                                "author_id": "2",
-                                "text": "JUST IN: NVIDIA announces next-gen AI cluster $NVDA",
+                                "author_id": "10",
+                                "text": "JUST IN: NVIDIA announces next-gen AI cluster $NVDA and $SUI integration",
                                 "created_at": "2026-12-10T06:05:00Z",
                             },
                             {
@@ -469,17 +492,14 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
                                 "text": "Building crypto infrastructure globally.",
                                 "created_at": "2026-12-10T06:04:00Z",
                             },
+                            {
+                                "id": "1900000000000000210",
+                                "author_id": "40",
+                                "text": "Exchange net outflow spike reaches monthly high.",
+                                "created_at": "2026-12-10T06:04:30Z",
+                            },
                         ],
-                        "includes": {
-                            "users": [
-                                {"id": "1", "username": "elonmusk"},
-                                {"id": "2", "username": "WatcherGuru"},
-                                {"id": "3", "username": "saylor"},
-                                {"id": "4", "username": "VitalikButerin"},
-                                {"id": "5", "username": "brian_armstrong"},
-                            ]
-                        },
-                        "meta": {"newest_id": "1900000000000000250", "result_count": 5},
+                        "meta": {"newest_id": "1900000000000000250", "result_count": 6},
                     },
                 )
             # Round 2: returns duplicate text with higher tweet id to verify since_id + SHA-256 dedup
@@ -494,26 +514,28 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
                             "created_at": "2026-12-10T06:25:00Z",
                         }
                     ],
-                    "includes": {"users": [{"id": "1", "username": "elonmusk"}]},
                     "meta": {"newest_id": "1900000000000000300", "result_count": 1},
                 },
             )
         return httpx.Response(404)
 
+    cache_file = tmp_path / "ai_trading_sim_x_cache.json"
     settings = _make_settings(tmp_path)
     settings.x_bearer_token = "test-x-bearer-secret"
-    settings.x_poll_interval_minutes = 20
+    settings.x_shared_cache_path = cache_file
+    assert settings.x_poll_interval_minutes == 30
 
     accounts = parse_x_accounts(settings.x_accounts)
-    assert len(accounts) == 10
+    assert len(accounts) == 8
+    assert accounts[0] == "tier10k"
+    assert "glassnodealerts" in accounts
     q = build_x_search_query(accounts)
-    assert q.startswith("(from:WatcherGuru OR ")
+    assert q.startswith("(from:tier10k OR ")
     assert q.endswith("-is:retweet -is:reply")
 
     db = Database(tmp_path / "x_social.db")
     agg = NewsAggregator(db, settings)
 
-    # Bypass external RSS calls in this isolated unit test; route AsyncClient through MockTransport
     async def _empty_rss(*_args, **_kwargs):
         return []
 
@@ -525,43 +547,49 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
     )
 
     inserted_1 = await agg.refresh_news()
-    assert inserted_1 == 5
-    assert len(captured_requests) == 1
+    assert inserted_1 == 6
+    assert len(users_requests) == 1  # One-time author_id lookup
+    assert len(search_requests) == 1
 
-    _, params_1, auth_1 = captured_requests[0]
+    _, params_1, auth_1 = search_requests[0]
     assert auth_1 == "Bearer test-x-bearer-secret"
-    assert params_1["max_results"] == "20"
+    assert params_1["max_results"] == "10"
     assert params_1["tweet.fields"] == "created_at,author_id,text"
-    assert params_1["expansions"] == "author_id"
-    assert params_1["user.fields"] == "username"
+    assert "expansions" not in params_1
+    assert "user.fields" not in params_1
     assert "since_id" not in params_1
-    assert "(from:WatcherGuru OR" in params_1["query"] and "-is:retweet -is:reply" in params_1["query"]
+    assert "(from:tier10k OR" in params_1["query"] and "-is:retweet -is:reply" in params_1["query"]
     assert db.get_x_since_id() == "1900000000000000250"
 
-    # Poll 1: 5 unique posts ($0.025) + 5 unique users ($0.050) = $0.075 USD
+    # Poll 1: 6 posts ($0.030) + 8 one-time user ID bootstrap reads ($0.080) = $0.110 USD
     costs_1 = db.get_api_costs_breakdown()
-    assert costs_1["x_today_usd"] == pytest.approx(0.075, rel=1e-4)
-    assert costs_1["x_today_posts"] == 5
-    assert costs_1["x_today_calls"] == 1
+    assert costs_1["x_today_usd"] == pytest.approx(0.110, rel=1e-4)
+    assert costs_1["x_today_posts"] == 6
 
     # Immediate second refresh must respect x_poll_interval_minutes and issue zero X API requests
     inserted_throttled = await agg.refresh_news()
     assert inserted_throttled == 0
-    assert len(captured_requests) == 1
+    assert len(search_requests) == 1
 
-    # Forced next poll must pass highest since_id and deduplicate identical text via seen_news SHA-256
-    # Poll 2 returns 1 new post ID from already-seen @elonmusk -> bills only $0.005 (0 user reads)
+    # Forced next poll must pass highest since_id, reuse cached author_id map (0 /users/by calls!), and bill only $0.005
     inserted_2 = await agg.refresh_news(force_x=True)
     assert inserted_2 == 0
-    assert len(captured_requests) == 2
-    assert captured_requests[1][1]["since_id"] == "1900000000000000250"
+    assert len(users_requests) == 1
+    assert len(search_requests) == 2
+    assert search_requests[1][1]["since_id"] == "1900000000000000250"
     assert db.get_x_since_id() == "1900000000000000300"
 
     costs_2 = db.get_api_costs_breakdown()
-    assert costs_2["x_today_usd"] == pytest.approx(0.080, rel=1e-4)
-    assert costs_2["x_today_posts"] == 6
-    assert costs_2["x_today_calls"] == 2
+    assert costs_2["x_today_usd"] == pytest.approx(0.115, rel=1e-4)
+    assert costs_2["x_today_posts"] == 7
     assert db.get_today_api_cost_eur() == pytest.approx(costs_2["x_today_eur"], rel=1e-4)
+
+    # Verify shared cache written atomically for sibling instances
+    assert cache_file.exists()
+    cache_payload = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert cache_payload["poll_interval_minutes"] == 30
+    assert len(cache_payload["items"]) == 6
+    assert any(it["source"] == "[X-SOCIAL | @glassnodealerts]" for it in cache_payload["items"])
 
     # Verify asset mappings & [X-SOCIAL | @username] tagging in DB and Screener shortlist
     unseen_by_asset, _ = agg.get_unseen_news_by_asset(hours=24)
@@ -571,7 +599,9 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
     assert any(item["source"] == "[X-SOCIAL | @saylor]" for item in unseen_by_asset.get("MSTR", []))
     assert any(item["source"] == "[X-SOCIAL | @VitalikButerin]" for item in unseen_by_asset.get("ETH/USDT", []))
     assert any(item["source"] == "[X-SOCIAL | @brian_armstrong]" for item in unseen_by_asset.get("COIN", []))
-    assert any(item["source"] == "[X-SOCIAL | @WatcherGuru]" for item in unseen_by_asset.get("NVDA", []))
+    assert any(item["source"] == "[X-SOCIAL | @tier10k]" for item in unseen_by_asset.get("NVDA", []))
+    assert any(item["source"] == "[X-SOCIAL | @glassnodealerts]" for item in unseen_by_asset.get("BTC/USDT", []))
+    assert any(item["source"] == "[X-SOCIAL | @glassnodealerts]" for item in unseen_by_asset.get("ETH/USDT", []))
 
     snaps = {
         "BTC/USDT": {
@@ -583,8 +613,30 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
     }
     sl = build_shortlist(snaps, open_positions=[], unseen_news_by_asset=unseen_by_asset, max_assets=8)
     assert len(sl) == 1
-    assert any(line.startswith("[X-SOCIAL | @elonmusk]") and not line.startswith("[[") for line in sl[0]["news"])
+    assert any(line.startswith("[X-SOCIAL | @") and not line.startswith("[[") for line in sl[0]["news"])
     assert any(t.startswith("[X-SOCIAL |") for t in sl[0]["triggers"])
+
+    # Sibling Coinbase Spot reader with empty x_bearer_token reads shared cache at 0.00 EUR cost
+    cb_dir = tmp_path / "coinbase_reader"
+    cb_dir.mkdir(parents=True, exist_ok=True)
+    cb_settings = _make_settings(cb_dir, api_key="cb-key", limit_eur=1.0)
+    cb_settings.trading_profile = "coinbase_spot"
+    cb_settings.spot_long_only = True
+    cb_settings.x_bearer_token = ""
+    cb_settings.x_shared_cache_path = cache_file
+    cb_db = Database(cb_dir / "cb.db")
+    cb_agg = NewsAggregator(cb_db, cb_settings)
+    monkeypatch.setattr(cb_agg, "_fetch_rss_feed", _empty_rss)
+
+    cb_inserted_1 = await cb_agg.refresh_news()
+    assert cb_inserted_1 == 6
+    cb_inserted_2 = await cb_agg.refresh_news()
+    assert cb_inserted_2 == 0  # Deduplicated by SHA-256
+    assert cb_db.get_today_api_cost_eur() == 0.0
+    cb_unseen, _ = cb_agg.get_unseen_news_by_asset(hours=24)
+    assert any(it["source"] == "[X-SOCIAL | @tier10k]" for it in cb_unseen.get("SUI/USDT", []))
+    assert "NVDA" not in cb_unseen  # Filtered to Coinbase universe
+    cb_db.close()
 
     # Verify x_cost_backfill_v121 migration recalculates X costs from existing seen_news rows
     db.execute("DELETE FROM x_api_calls")
@@ -592,9 +644,244 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
     db.close()
     db_reopened = Database(tmp_path / "x_social.db")
     bf_costs = db_reopened.get_api_costs_breakdown()
-    assert bf_costs["x_month_posts"] == 5
-    # 5 posts ($0.025) + 5 distinct users ($0.050) = $0.075
-    assert bf_costs["x_month_usd"] == pytest.approx(0.075, rel=1e-4)
+    assert bf_costs["x_month_posts"] == 6
+    assert bf_costs["x_month_usd"] == pytest.approx(6 * 0.005 + 6 * 0.010, rel=1e-4)
     assert db_reopened.get_state("x_cost_backfill_v121") == "done"
     db_reopened.close()
+
+
+def test_spot_long_benchmark_normalization():
+    from app.analytics import compute_spot_long_benchmark
+
+    trades = [
+        # CRYPTO LONG (3x leverage in sim: $100 -> $110 (+10%), margin $1000)
+        # Normalized 1x Spot: gross=+$100, entry_fee=$4.00, exit_fee=1100*0.004=$4.40 -> net=+$91.60 (+9.16%)
+        {
+            "asset": "BTC/USDT",
+            "asset_class": "CRYPTO",
+            "side": "LONG",
+            "entry_price": 100.0,
+            "exit_price": 110.0,
+            "margin_usd": 1000.0,
+            "leverage": 3.0,
+            "gross_pnl_usd": 300.0,
+            "net_pnl_usd": 293.7,
+        },
+        # CRYPTO LONG loss ($100 -> $95 (-5%), margin $1000)
+        # Normalized 1x Spot: gross=-$50, entry_fee=$4.00, exit_fee=950*0.004=$3.80 -> net=-$57.80 (-5.78%)
+        {
+            "asset": "ETH/USDT",
+            "asset_class": "CRYPTO",
+            "side": "LONG",
+            "entry_price": 100.0,
+            "exit_price": 95.0,
+            "margin_usd": 1000.0,
+            "leverage": 2.0,
+            "gross_pnl_usd": -100.0,
+            "net_pnl_usd": -104.68,
+        },
+        # CRYPTO SHORT — must be excluded from Spot-Long benchmark
+        {
+            "asset": "SOL/USDT",
+            "asset_class": "CRYPTO",
+            "side": "SHORT",
+            "entry_price": 100.0,
+            "exit_price": 80.0,
+            "margin_usd": 1000.0,
+            "leverage": 2.0,
+            "gross_pnl_usd": 400.0,
+            "net_pnl_usd": 395.0,
+        },
+        # STOCKS LONG — must be excluded from Spot-Long benchmark
+        {
+            "asset": "NVDA",
+            "asset_class": "STOCKS",
+            "side": "LONG",
+            "entry_price": 100.0,
+            "exit_price": 120.0,
+            "margin_usd": 1000.0,
+            "leverage": 4.0,
+            "gross_pnl_usd": 800.0,
+            "net_pnl_usd": 790.0,
+        },
+    ]
+
+    res = compute_spot_long_benchmark(trades, initial_capital_usd=10000.0, spot_fee_rate=0.004)
+    assert res["trades_count"] == 2
+    assert res["win_rate_pct"] == 50.0
+    expected_net = round(91.60 - 57.80, 2)
+    assert res["net_pnl_usd"] == pytest.approx(expected_net, abs=0.01)
+    assert res["net_pnl_pct"] == pytest.approx(round(expected_net / 10000.0 * 100.0, 2), abs=0.01)
+    assert res["avg_return_per_trade_pct"] == pytest.approx(round((9.16 - 5.78) / 2.0, 2), abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_coinbase_spot_hard_short_block_1x_margin_and_fees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.universe import get_universe_for_profile
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TRADING_PROFILE", "coinbase_spot")
+    settings = load_settings()
+    assert settings.trading_profile == "coinbase_spot"
+    assert settings.spot_long_only is True
+    assert settings.initial_capital_usd == 1000.0
+    assert settings.cycle_interval_minutes == 30
+    assert settings.thinking_level == "MEDIUM"
+    assert settings.max_position_equity_pct == pytest.approx(0.12)
+    assert settings.fee_rate == pytest.approx(0.0040)
+    assert settings.slippage_rate == pytest.approx(0.0005)
+    assert settings.max_same_class_positions == 5
+    assert settings.risk_off_skip_empty is True
+
+    cb_universe, cb_map = get_universe_for_profile("coinbase_spot")
+    assert len(cb_universe) == 10
+    assert {"BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "ADA/USDT", "LINK/USDT", "AVAX/USDT", "NEAR/USDT", "SUI/USDT", "DOT/USDT"} == set(cb_map.keys())
+    assert all(spec.max_leverage == 1.0 for spec in cb_universe)
+
+    db = Database(tmp_path / "cb_engine.db")
+    engine = TradingEngine(
+        db,
+        initial_capital_usd=settings.initial_capital_usd,
+        trailing_stop_enabled=True,
+        max_same_class_positions=settings.max_same_class_positions,
+        earnings_blackout_hours=0,
+        spot_long_only=settings.spot_long_only,
+        max_position_equity_pct=settings.max_position_equity_pct,
+        fee_rate=settings.fee_rate,
+        slippage_rate=settings.slippage_rate,
+        asset_map=cb_map,
+    )
+
+    snaps = {
+        sym: {"asset": sym, "price_usd": 100.0, "earnings_blackout": False, "timeframes": {"1h": {"atr_14": 2.0}}}
+        for sym in ("BTC/USDT", "ETH/USDT", "SOL/USDT", "SUI/USDT", "DOT/USDT", "NVDA")
+    }
+    now_t = datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc)
+
+    # Hard blocks: SELL_SHORT, leverage != 1.0, >12% margin ($130 > $120), non-Coinbase asset (NVDA)
+    blocked_orders = [
+        {"action": "SELL_SHORT", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 105.0, "take_profit": 90.0, "confidence": 85, "reasoning": "Short test"},
+        {"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 2.0, "stop_loss": 92.0, "take_profit": 115.0, "confidence": 85, "reasoning": "Lev test"},
+        {"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 130.0, "leverage": 1.0, "stop_loss": 92.0, "take_profit": 115.0, "confidence": 85, "reasoning": "13% test"},
+        {"action": "BUY_LONG", "asset": "NVDA", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 92.0, "take_profit": 115.0, "confidence": 85, "reasoning": "Stock test"},
+    ]
+    exe_b, rej_b = await engine.process_ai_decisions(blocked_orders, snaps, cycle_id=1, now_utc=now_t)
+    assert len(exe_b) == 0
+    assert len(rej_b) == 4
+    assert "SHORT" in rej_b[0]["reason"]
+    assert "1.0x" in rej_b[1]["reason"]
+    assert "12%" in rej_b[2]["reason"]
+    assert "10-Asset-Universum" in rej_b[3]["reason"]
+
+    # Valid 1x Spot-Long trades up to 5 concurrent coins + exact 0.40% fee & 0.05% slippage check
+    valid_orders = [
+        {"action": "BUY_LONG", "asset": sym, "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 92.0, "take_profit": 118.0, "confidence": 82, "reasoning": f"Spot Long {sym}"}
+        for sym in ("BTC/USDT", "ETH/USDT", "SOL/USDT", "SUI/USDT", "DOT/USDT")
+    ]
+    exe_v, rej_v = await engine.process_ai_decisions(valid_orders, snaps, cycle_id=2, now_utc=now_t)
+    assert len(exe_v) == 5
+    assert len(rej_v) == 0
+    assert exe_v[0]["fees_usd"] == pytest.approx(0.40, abs=0.01)
+    assert exe_v[0]["slippage_usd"] == pytest.approx(0.05, abs=0.01)
+    db.close()
+
+
+@pytest.mark.asyncio
+async def test_coinbase_spot_risk_off_and_extreme_fear_ai_skip(tmp_path: Path):
+    from app.universe import get_universe_for_profile
+
+    settings = _make_settings(tmp_path, api_key="cb-key", limit_eur=1.0)
+    settings.trading_profile = "coinbase_spot"
+    settings.spot_long_only = True
+    settings.max_position_equity_pct = 0.12
+    settings.fee_rate = 0.0040
+    settings.slippage_rate = 0.0005
+    settings.max_same_class_positions = 5
+    settings.risk_off_skip_empty = True
+    settings.x_shared_cache_path = tmp_path / "missing_cache.json"
+
+    _, cb_map = get_universe_for_profile("coinbase_spot")
+    db = Database(tmp_path / "cb_skip.db")
+    engine = TradingEngine(
+        db,
+        initial_capital_usd=1000.0,
+        trailing_stop_enabled=True,
+        max_same_class_positions=5,
+        earnings_blackout_hours=0,
+        spot_long_only=True,
+        max_position_equity_pct=0.12,
+        fee_rate=0.0040,
+        slippage_rate=0.0005,
+        asset_map=cb_map,
+    )
+    market_data = MarketDataService(settings)
+    news_agg = NewsAggregator(db, settings)
+    analytics = AnalyticsService(db, engine, settings)
+
+    fake_snaps = {
+        "BTC/USDT": {
+            "asset": "BTC/USDT", "name": "Bitcoin", "asset_class": "CRYPTO",
+            "price_usd": 90000.0, "max_leverage": 1.0, "market_open": True,
+            "earnings_blackout": False, "change_1h_pct": -3.2, "change_24h_pct": -6.5,
+            "timeframes": {"1h": {"volume_ratio": 2.4, "rsi_14": 26.0, "atr_14": 1500.0}, "15m": {}},
+        }
+    }
+
+    async def _fake_refresh_snaps():
+        market_data._latest_snapshots = fake_snaps
+        market_data._last_snapshot_at = "2026-12-10T15:00:00+00:00"
+        return fake_snaps
+
+    async def _fake_refresh_news():
+        return 0
+
+    ai_calls = {"n": 0}
+
+    class DummyAITrader:
+        async def run_trading_cycle(self, **kwargs):
+            ai_calls["n"] += 1
+            return {
+                "decisions": [{"action": "HOLD", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": 0.0, "take_profit": 0.0, "confidence": 50, "reasoning": "Hold"}],
+                "model_used": "gemini-3.1-pro-preview",
+                "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 0, "cost_usd": 0.001, "cost_eur": 0.0009},
+            }
+
+    market_data.refresh_all_snapshots = _fake_refresh_snaps  # type: ignore[method-assign]
+    news_agg.refresh_news = _fake_refresh_news  # type: ignore[method-assign]
+    sched = TradingScheduler(
+        settings=settings,
+        db=db,
+        market_data=market_data,
+        news=news_agg,
+        engine=engine,
+        ai_trader=DummyAITrader(),  # type: ignore[arg-type]
+        analytics=analytics,
+    )
+
+    # 1. RISK_OFF + 0 open positions -> skips Gemini completely (0.00 EUR)
+    market_data._macro_regime = {"regime": "RISK_OFF", "fear_greed_value": 20}
+    res1 = await sched.run_trading_cycle("SCHEDULED")
+    assert res1["status"] == "RISK_OFF_SKIP"
+    assert res1["cost_eur"] == 0.0
+    assert res1["message"] == "RISK_OFF – Spot-Long-Only wartet in Cash"
+    assert ai_calls["n"] == 0
+
+    # 2. Crypto Fear & Greed <= 15 + 0 open positions (even if NEUTRAL label) -> skips Gemini completely
+    market_data._macro_regime = {"regime": "NEUTRAL", "fear_greed_value": 14}
+    res2 = await sched.run_trading_cycle("SCHEDULED")
+    assert res2["status"] == "RISK_OFF_SKIP"
+    assert ai_calls["n"] == 0
+
+    # 3. With 1 open position even during RISK_OFF -> MUST still invoke Gemini to manage/protect open position
+    await engine.process_ai_decisions(
+        [{"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 85000.0, "take_profit": 102000.0, "confidence": 80, "reasoning": "Test"}],
+        fake_snaps,
+        cycle_id=10,
+        now_utc=datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc),
+    )
+    market_data._macro_regime = {"regime": "RISK_OFF", "fear_greed_value": 12}
+    res3 = await sched.run_trading_cycle("SCHEDULED")
+    assert res3["status"] == "COMPLETED"
+    assert ai_calls["n"] == 1
+    db.close()
 

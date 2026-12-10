@@ -1,6 +1,11 @@
 # Changelog
 
-Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim** werden hier sowie in [ai_trading_sim/CHANGELOG.md](ai_trading_sim/CHANGELOG.md) dokumentiert.
+Alle wesentlichen Änderungen an den Home Assistant Add-ons **AI Trading Sim** (`ai_trading_sim/`) und **AI Trading Sim - Coinbase Spot** (`ai_trading_sim_coinbase/`) werden hier dokumentiert.
+
+## [1.3.0] - 2026-12-10
+- **X-API-Kostenoptimierung & gemeinsamer `/share`-Cache (`map: [share:rw]`):** `GET /2/tweets/search/recent` ohne `expansions=author_id` (`user_reads = 0` pro Suchlauf), `max_results=10`, lokale `author_id → @username` Map (`bot_state.x_author_id_map` + einmaliger `/2/users/by`-Bootstrap), fokussierte Standard-Accounts (`tier10k,whale_alert,lookonchain,glassnodealerts,elonmusk,saylor,VitalikButerin,brian_armstrong`), 30-Min.-Intervall und Atom-Export nach `/share/ai_trading_sim_x_cache.json`.
+- **1x-Spot-Long-Only Live-Benchmark (`spot_long_benchmark`):** Berechnet in der Analyse aller abgeschlossenen `CRYPTO`-`LONG`-Trades den auf `1,0x` Spot (`margin_usd`) normalisierten Netto-PnL inkl. `0,40%` Spot-Gebühr pro Order (`0,80%` Roundtrip) mit eigener Vergleichsbox im Tab „Analyse & KI-Reviews“.
+- **Zweites eigenständiges Add-on `AI Trading Sim - Coinbase Spot` (`ai_trading_sim_coinbase/`):** Parallele 1:1 Coinbase-Advanced-Spot-Instanz (Port `8098`, `1.000 USD`, 12% Max-Margin, strikt `1,0x Long-Only` inkl. harter Short-Blockade, 10 Spot-Coins inkl. `SUI/USDT` & `DOT/USDT`, `0,40%` Gebühr + `0,05%` Slippage, `MEDIUM` Thinking, 30-Min.-Intervall, `RISK_OFF` KI-Sparmodus bei 0 Positionen & kostenloses Mitlesen von `/share/ai_trading_sim_x_cache.json`).
 
 ## [1.2.1] - 2026-12-10
 - **X-API-v2-Kostenanzeige & -Tracking:** Erfasst X-Bearer-Token-Abrufe nach Pay-Per-Use (`$0,005`/Post + `$0,010`/User innerhalb 24h UTC) in `x_api_calls`, zeigt `Gemini` vs. `X-API` im Dashboard sowie `sensor.ai_trading_sim_x_api_kosten_heute` in Home Assistant und bezieht X-Kosten ins Tageslimit ein.

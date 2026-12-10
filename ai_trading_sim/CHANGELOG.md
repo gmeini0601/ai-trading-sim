@@ -2,6 +2,15 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim** werden in dieser Datei dokumentiert.
 
+## [1.3.0] - 2026-12-10
+
+### Geändert & Hinzugefügt
+- **X-API-Kostenoptimierung & gemeinsamer X-Cache (`/share/ai_trading_sim_x_cache.json`):**
+  - Entfernt `expansions=author_id` und `user.fields=username` aus `/2/tweets/search/recent`, senkt `max_results` auf `10`, löst `@username` lokal über gecachte `author_id → username`-Maps (`bot_state.x_author_id_map`) auf und reduziert den Abruf-Standard auf `30` Minuten mit den fokussierten Accounts `tier10k,whale_alert,lookonchain,glassnodealerts,elonmusk,saylor,VitalikButerin,brian_armstrong` (inkl. `@glassnodealerts → BTC/ETH`).
+  - Schreibt gefilterte `[X-SOCIAL]`-Signale automatisch nach `/share/ai_trading_sim_x_cache.json` (`map: [share:rw]`), damit Geschwister-Instanzen wie `AI Trading Sim - Coinbase Spot` ohne eigene X-API-Kosten mitlesen können.
+- **Live-Benchmark „Spot-Long-Only (1x)“ (`spot_long_benchmark`):**
+  - Normalisiert alle abgeschlossenen `CRYPTO`-`LONG`-Trades auf `1,0x` Spot-Größe (`margin_usd`) inklusive `0,40 %` Ordergebühr (`0,80 %` Roundtrip) und zeigt die Vergleichsbox im Analyse-Tab an.
+
 ## [1.2.1] - 2026-12-10
 
 ### Hinzugefügt

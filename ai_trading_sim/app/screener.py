@@ -11,12 +11,14 @@ def build_shortlist(
     unseen_news_by_asset: dict[str, list[dict[str, Any]]],
     max_assets: int = 8,
     trigger_source: str = "SCHEDULED",
+    asset_map: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Stage 1 Python Pre-Filter (0 EUR cost):
     Always includes all open positions plus top open-market candidates triggered by
     unseen news, Volume Ratio > 1.5, RSI < 32 / > 68, strong 1h move, MACD Cross, or Bollinger Squeeze.
     """
+    active_map = asset_map if asset_map is not None else ASSET_MAP
     open_symbols = {pos["asset"] for pos in open_positions}
     shortlist: list[dict[str, Any]] = []
     candidates: list[tuple[float, dict[str, Any]]] = []
@@ -58,7 +60,7 @@ def build_shortlist(
         }
 
     for sym, snap in snapshots.items():
-        if sym not in ASSET_MAP or not snap.get("price_usd"):
+        if sym not in active_map or not snap.get("price_usd"):
             continue
 
         is_open = sym in open_symbols

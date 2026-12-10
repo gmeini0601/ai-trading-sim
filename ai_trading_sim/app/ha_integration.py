@@ -50,16 +50,19 @@ class HomeAssistantBridge:
         system = dashboard_payload.get("system") or {}
         macro = macro_regime or dashboard_payload.get("macro_regime") or {}
 
+        ep = (self.settings.ha_entity_prefix or "ai_trading_sim").strip()
+        fp = (self.settings.ha_friendly_prefix or "AI Trading").strip()
+
         states: list[tuple[str, dict[str, Any]]] = [
             (
-                "sensor.ai_trading_sim_kapital",
+                f"sensor.{ep}_kapital",
                 {
                     "state": round(float(summary.get("total_equity_usd", 0.0)), 2),
                     "attributes": {
                         "unit_of_measurement": "USD",
                         "state_class": "measurement",
                         "icon": "mdi:wallet-outline",
-                        "friendly_name": "AI Trading Kapital",
+                        "friendly_name": f"{fp} Kapital",
                         "cash_usd": summary.get("cash_usd", 0.0),
                         "locked_margin_usd": summary.get("locked_margin_usd", 0.0),
                         "simulation_day": system.get("simulation_day", 1),
@@ -69,64 +72,64 @@ class HomeAssistantBridge:
                 },
             ),
             (
-                "sensor.ai_trading_sim_gesamt_pnl",
+                f"sensor.{ep}_gesamt_pnl",
                 {
                     "state": round(float(summary.get("total_pnl_usd", 0.0)), 2),
                     "attributes": {
                         "unit_of_measurement": "USD",
                         "state_class": "measurement",
                         "icon": "mdi:chart-areaspline",
-                        "friendly_name": "AI Trading Gesamt-PnL",
+                        "friendly_name": f"{fp} Gesamt-PnL",
                         "total_pnl_pct": summary.get("total_pnl_pct", 0.0),
                         "realized_pnl_cum_usd": summary.get("realized_pnl_cum_usd", 0.0),
                     },
                 },
             ),
             (
-                "sensor.ai_trading_sim_tages_pnl",
+                f"sensor.{ep}_tages_pnl",
                 {
                     "state": round(float(summary.get("daily_pnl_pct", 0.0)), 2),
                     "attributes": {
                         "unit_of_measurement": "%",
                         "state_class": "measurement",
                         "icon": "mdi:percent-outline",
-                        "friendly_name": "AI Trading Tages-PnL",
+                        "friendly_name": f"{fp} Tages-PnL",
                     },
                 },
             ),
             (
-                "sensor.ai_trading_sim_offener_pnl",
+                f"sensor.{ep}_offener_pnl",
                 {
                     "state": round(float(summary.get("unrealized_pnl_usd", 0.0)), 2),
                     "attributes": {
                         "unit_of_measurement": "USD",
                         "state_class": "measurement",
                         "icon": "mdi:trending-up",
-                        "friendly_name": "AI Trading Offener PnL",
+                        "friendly_name": f"{fp} Offener PnL",
                     },
                 },
             ),
             (
-                "sensor.ai_trading_sim_offene_positionen",
+                f"sensor.{ep}_offene_positionen",
                 {
                     "state": int(summary.get("open_positions_count", 0)),
                     "attributes": {
                         "unit_of_measurement": "Positionen",
                         "state_class": "measurement",
                         "icon": "mdi:briefcase-outline",
-                        "friendly_name": "AI Trading Offene Positionen",
+                        "friendly_name": f"{fp} Offene Positionen",
                     },
                 },
             ),
             (
-                "sensor.ai_trading_sim_win_rate",
+                f"sensor.{ep}_win_rate",
                 {
                     "state": round(float(kpis.get("win_rate_pct", 0.0)), 1),
                     "attributes": {
                         "unit_of_measurement": "%",
                         "state_class": "measurement",
                         "icon": "mdi:trophy-outline",
-                        "friendly_name": "AI Trading Win-Rate",
+                        "friendly_name": f"{fp} Win-Rate",
                         "total_trades": kpis.get("total_trades", 0),
                         "sharpe_ratio": kpis.get("sharpe_ratio", 0.0),
                         "max_drawdown_pct": kpis.get("max_drawdown_pct", 0.0),
@@ -134,14 +137,14 @@ class HomeAssistantBridge:
                 },
             ),
             (
-                "sensor.ai_trading_sim_api_kosten_heute",
+                f"sensor.{ep}_api_kosten_heute",
                 {
                     "state": round(float(api_costs.get("today_eur", 0.0)), 4),
                     "attributes": {
                         "unit_of_measurement": "EUR",
                         "state_class": "measurement",
                         "icon": "mdi:currency-eur",
-                        "friendly_name": "AI Trading API-Kosten Heute",
+                        "friendly_name": f"{fp} API-Kosten Heute",
                         "month_eur": api_costs.get("month_eur", 0.0),
                         "gemini_today_eur": api_costs.get("gemini_today_eur", 0.0),
                         "gemini_month_eur": api_costs.get("gemini_month_eur", 0.0),
@@ -154,14 +157,14 @@ class HomeAssistantBridge:
                 },
             ),
             (
-                "sensor.ai_trading_sim_x_api_kosten_heute",
+                f"sensor.{ep}_x_api_kosten_heute",
                 {
                     "state": round(float(api_costs.get("x_today_eur", 0.0)), 4),
                     "attributes": {
                         "unit_of_measurement": "EUR",
                         "state_class": "measurement",
                         "icon": "mdi:currency-eur",
-                        "friendly_name": "AI Trading X-API-Kosten Heute",
+                        "friendly_name": f"{fp} X-API-Kosten Heute",
                         "month_eur": api_costs.get("x_month_eur", 0.0),
                         "today_usd": api_costs.get("x_today_usd", 0.0),
                         "month_usd": api_costs.get("x_month_usd", 0.0),
@@ -172,12 +175,12 @@ class HomeAssistantBridge:
                 },
             ),
             (
-                "sensor.ai_trading_sim_markt_regime",
+                f"sensor.{ep}_markt_regime",
                 {
                     "state": str(macro.get("regime", "NEUTRAL")),
                     "attributes": {
                         "icon": "mdi:compass-outline",
-                        "friendly_name": "AI Trading Markt-Regime",
+                        "friendly_name": f"{fp} Markt-Regime",
                         "vix": macro.get("vix"),
                         "dxy": macro.get("dxy"),
                         "fear_greed_value": macro.get("fear_greed_value"),
@@ -187,13 +190,13 @@ class HomeAssistantBridge:
                 },
             ),
             (
-                "binary_sensor.ai_trading_sim_notbremse",
+                f"binary_sensor.{ep}_notbremse",
                 {
                     "state": "on" if summary.get("circuit_breaker_active") else "off",
                     "attributes": {
                         "device_class": "problem",
                         "icon": "mdi:shield-alert",
-                        "friendly_name": "AI Trading Tages-Notbremse",
+                        "friendly_name": f"{fp} Tages-Notbremse",
                     },
                 },
             ),

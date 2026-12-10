@@ -322,7 +322,7 @@ def load_settings() -> Settings:
         fee_rate=fee_rate,
         slippage_rate=slippage_rate,
         risk_off_skip_empty=_pick_bool(
-            options, "risk_off_skip_empty", "RISK_OFF_SKIP_EMPTY", is_coinbase
+            options, "risk_off_skip_empty", "RISK_OFF_SKIP_EMPTY", False
         ),
         x_shared_cache_path=Path(x_cache_raw),
         ha_entity_prefix="ai_trading_sim_coinbase" if is_coinbase else "ai_trading_sim",

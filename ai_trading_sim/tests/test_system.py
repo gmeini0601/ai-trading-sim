@@ -335,9 +335,9 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.3.1"
+        assert h["version"] == "1.3.2"
 
-        static_resp = client.get("/static/app.js?v=1.3.1")
+        static_resp = client.get("/static/app.js?v=1.3.2")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 
@@ -731,7 +731,7 @@ async def test_coinbase_spot_hard_short_block_1x_margin_and_fees(tmp_path: Path,
     assert settings.fee_rate == pytest.approx(0.0040)
     assert settings.slippage_rate == pytest.approx(0.0005)
     assert settings.max_same_class_positions == 5
-    assert settings.risk_off_skip_empty is True
+    assert settings.risk_off_skip_empty is False
 
     cb_universe, cb_map = get_universe_for_profile("coinbase_spot")
     assert len(cb_universe) == 10
@@ -858,21 +858,35 @@ async def test_coinbase_spot_risk_off_and_extreme_fear_ai_skip(tmp_path: Path):
         analytics=analytics,
     )
 
-    # 1. RISK_OFF + 0 open positions -> skips Gemini completely (0.00 EUR)
+    # 1. Default risk_off_skip_empty=False: RISK_OFF + Extreme Fear still analyzes & trades actively
+    settings.risk_off_skip_empty = False
+    market_data._macro_regime = {"regime": "RISK_OFF", "fear_greed_value": 12}
+    res0 = await sched.run_trading_cycle("SCHEDULED")
+    assert res0["status"] == "COMPLETED"
+    assert ai_calls["n"] == 1
+
+    # 2. Opt-in risk_off_skip_empty=True: RISK_OFF + 0 open positions -> SCHEDULED skips Gemini completely (0.00 EUR)
+    settings.risk_off_skip_empty = True
     market_data._macro_regime = {"regime": "RISK_OFF", "fear_greed_value": 20}
     res1 = await sched.run_trading_cycle("SCHEDULED")
     assert res1["status"] == "RISK_OFF_SKIP"
     assert res1["cost_eur"] == 0.0
     assert res1["message"] == "RISK_OFF – Spot-Long-Only wartet in Cash"
-    assert ai_calls["n"] == 0
+    assert ai_calls["n"] == 1
 
-    # 2. Crypto Fear & Greed <= 15 + 0 open positions (even if NEUTRAL label) -> skips Gemini completely
+    # 3. Opt-in risk_off_skip_empty=True: Crypto Fear & Greed <= 15 + 0 open positions -> SCHEDULED skips Gemini
     market_data._macro_regime = {"regime": "NEUTRAL", "fear_greed_value": 14}
     res2 = await sched.run_trading_cycle("SCHEDULED")
     assert res2["status"] == "RISK_OFF_SKIP"
-    assert ai_calls["n"] == 0
+    assert ai_calls["n"] == 1
 
-    # 3. With 1 open position even during RISK_OFF -> MUST still invoke Gemini to manage/protect open position
+    # 4. MANUAL cycle must NEVER skip even if opt-in risk_off_skip_empty=True and F&G <= 15
+    market_data._macro_regime = {"regime": "RISK_OFF", "fear_greed_value": 5}
+    res_manual = await sched.run_trading_cycle("MANUAL")
+    assert res_manual["status"] == "COMPLETED"
+    assert ai_calls["n"] == 2
+
+    # 5. With 1 open position even during RISK_OFF -> MUST still invoke Gemini to manage/protect open position
     await engine.process_ai_decisions(
         [{"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 85000.0, "take_profit": 102000.0, "confidence": 80, "reasoning": "Test"}],
         fake_snaps,
@@ -882,7 +896,7 @@ async def test_coinbase_spot_risk_off_and_extreme_fear_ai_skip(tmp_path: Path):
     market_data._macro_regime = {"regime": "RISK_OFF", "fear_greed_value": 12}
     res3 = await sched.run_trading_cycle("SCHEDULED")
     assert res3["status"] == "COMPLETED"
-    assert ai_calls["n"] == 1
+    assert ai_calls["n"] == 3
     db.close()
 
 

@@ -47,6 +47,9 @@ configuration:
   max_same_class_positions:
     name: "Max Concurrent Spot Long Positions"
     description: "Maximum simultaneous Crypto Long positions (default: 5)."
+  risk_off_skip_empty:
+    name: "AI Cost-Saver on RISK_OFF / Extreme Fear (Scheduled Cycles)"
+    description: "Optional (default: off): Skips scheduled cycles with 0 open positions during RISK_OFF or Crypto Fear & Greed <= 15 (0.00 EUR AI cost). Manual cycles always run."
   x_bearer_token:
     name: "X (Twitter) Bearer Token (Optional — leave empty to use free /share cache)"
     description: "Leave empty to read [X-SOCIAL] signals for free from /share/ai_trading_sim_x_cache.json."

@@ -2,6 +2,14 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim - Coinbase Spot** werden hier dokumentiert.
 
+## [1.3.2] - 2026-12-10
+
+### Geändert & Behoben
+- **Aktives 30-Tage-Trading auch bei `Extreme Fear` / `RISK_OFF`:**
+  - Setzt `risk_off_skip_empty` standardmäßig auf `false` und macht den KI-Sparmodus als echte HA-Option (`risk_off_skip_empty` in `config.yaml`) optional zuschaltbar.
+  - Verhindert `RISK_OFF_SKIP` bei manuellen Durchläufen (*„Manueller Zyklus jetzt starten“* führt immer eine volle Gemini-Analyse aus).
+  - Passt den `spot_long_only`-Chef-Trader-Prompt an, sodass technisch bestätigte `1,0x` Spot-Rebounds und Ausbrüche auch bei niedrigem Fear-&-Greed-Index (`<= 15`) mit `CRV >= 1,8` nach Gebühren gehandelt werden.
+
 ## [1.3.1] - 2026-12-10
 
 ### Behoben

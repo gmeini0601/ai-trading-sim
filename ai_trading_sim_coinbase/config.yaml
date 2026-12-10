@@ -1,5 +1,5 @@
 name: "AI Trading Sim - Coinbase Spot"
-version: "1.3.1"
+version: "1.3.2"
 slug: "ai_trading_sim_coinbase"
 description: "1:1 Coinbase Advanced Spot KI-Paper-Trading-Simulation (1.0x Long-Only, 10 liquide Spot-Coins, 0,40% Gebühr, RISK_OFF-Sparmodus & Shared X-Cache)."
 arch:
@@ -40,6 +40,7 @@ options:
   ha_notify_service: "notify"
   trailing_stop_enabled: true
   max_same_class_positions: 5
+  risk_off_skip_empty: false
   x_bearer_token: ""
   x_accounts: "tier10k,whale_alert,lookonchain,glassnodealerts,elonmusk,saylor,VitalikButerin,brian_armstrong"
   x_poll_interval_minutes: 30
@@ -61,6 +62,7 @@ schema:
   ha_notify_service: str
   trailing_stop_enabled: bool
   max_same_class_positions: "int(1,5)"
+  risk_off_skip_empty: bool
   x_bearer_token: "password?"
   x_accounts: "str?"
   x_poll_interval_minutes: "int(10,120)"

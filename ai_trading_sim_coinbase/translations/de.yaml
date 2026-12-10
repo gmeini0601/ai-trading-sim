@@ -47,6 +47,9 @@ configuration:
   max_same_class_positions:
     name: "Max. gleichzeitige Spot-Long-Positionen"
     description: "Erlaubte gleichzeitige Krypto-Long-Positionen im reinen Spot-Universum (Standard: 5)."
+  risk_off_skip_empty:
+    name: "KI-Sparmodus bei RISK_OFF / Extreme Fear (geplante Zyklen)"
+    description: "Optional (Standard: Aus): Überspringt geplante Zyklen ohne offene Positionen bei RISK_OFF oder Crypto Fear & Greed <= 15 (0,00 € KI-Kosten). Manuelle Zyklen laufen immer."
   x_bearer_token:
     name: "X (Twitter) Bearer Token (optional — leer lassen für kostenlosen /share-Cache!)"
     description: "Leer lassen, um automatisch kostenlos die Signale aus /share/ai_trading_sim_x_cache.json der Haupt-Instanz mitzulesen."

@@ -219,7 +219,7 @@
     state.isPaused = Boolean(s.is_paused);
 
     const appTitle = sys.app_title || "AI Trading Sim";
-    const ver = sys.version || "1.3.1";
+    const ver = sys.version || "1.3.2";
     document.title = `${appTitle} v${ver} — KI-Paper-Trading-Dashboard`;
     if ($("app-main-title")) $("app-main-title").textContent = appTitle;
     if ($("version-badge")) $("version-badge").textContent = `v${ver}`;
@@ -285,7 +285,7 @@
     } else if (sys.cycle_running) {
       badge.textContent = "KI analysiert…";
       badge.className = "status-pill status-ok";
-    } else if (lastCycleStatus === "RISK_OFF_SKIP") {
+    } else if (sys.risk_off_skip_empty && lastCycleStatus === "RISK_OFF_SKIP") {
       badge.textContent = "RISK_OFF · Cash";
       badge.className = "status-pill status-warn";
     } else {
@@ -1163,7 +1163,15 @@
       btn.textContent = "Analysiere Märkte…";
       try {
         const res = await apiSend("api/control/run-cycle", "POST");
-        showToast(`Zyklus abgeschlossen (${res.status || "OK"}).`);
+        if (res.message) {
+          showToast(res.message);
+        } else if (Array.isArray(res.executed)) {
+          const actionsCnt = res.executed.filter((e) => e.action && e.action !== "HOLD").length;
+          const holdCnt = res.executed.length - actionsCnt;
+          showToast(`Zyklus abgeschlossen (${res.status || "OK"}): ${actionsCnt} Order(s), ${holdCnt} HOLD.`);
+        } else {
+          showToast(`Zyklus abgeschlossen (${res.status || "OK"}).`);
+        }
         await refreshAll();
       } catch (err) {
         showToast(`Zyklus-Fehler: ${err.message}`, true);

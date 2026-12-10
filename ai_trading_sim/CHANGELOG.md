@@ -2,6 +2,13 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim** werden in dieser Datei dokumentiert.
 
+## [1.3.2] - 2026-12-10
+
+### Geändert
+- **Gemeinsame Codebasis-Synchronisation & Manuell-Override (`scheduler.py`, `settings.py`, `ai_trader.py`, `app.js`):**
+  - `risk_off_skip_empty` steht standardmäßig auf `false`; zudem überspringt `MANUAL` (Button *„Manueller Zyklus jetzt starten“*) den optionalen KI-Sparmodus niemals.
+  - Optimierte `spot_long_only`-Regeln für Rebounds in `RISK_OFF`/`Extreme Fear` sowie saubere Anzeige/Toast-Meldungen im Dashboard.
+
 ## [1.3.1] - 2026-12-10
 
 ### Behoben

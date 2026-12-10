@@ -48,7 +48,7 @@ def test_coinbase_profile_and_universe_defaults(tmp_path: Path, monkeypatch: pyt
     assert s.fee_rate == pytest.approx(0.0040)
     assert s.slippage_rate == pytest.approx(0.0005)
     assert s.max_same_class_positions == 5
-    assert s.risk_off_skip_empty is True
+    assert s.risk_off_skip_empty is False
     assert s.ha_entity_prefix == "ai_trading_sim_coinbase"
 
 
@@ -131,6 +131,7 @@ async def test_coinbase_shared_x_cache_and_risk_off_skip(tmp_path: Path, monkeyp
     )
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("X_SHARED_CACHE_PATH", str(cache_file))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
     settings = load_settings()
     db = Database(tmp_path / "cb_cache_skip.db")
     agg = NewsAggregator(db, settings)
@@ -194,10 +195,21 @@ async def test_coinbase_shared_x_cache_and_risk_off_skip(tmp_path: Path, monkeyp
         ai_trader=DummyAI(),  # type: ignore[arg-type]
         analytics=analytics,
     )
-    res = await sched.run_trading_cycle("SCHEDULED")
-    assert res["status"] == "RISK_OFF_SKIP"
-    assert res["cost_eur"] == 0.0
-    assert ai_calls["n"] == 0
+    # 1. Default risk_off_skip_empty=False -> Gemini runs actively even in RISK_OFF + Extreme Fear
+    res_active = await sched.run_trading_cycle("SCHEDULED")
+    assert res_active["status"] == "COMPLETED"
+    assert ai_calls["n"] == 1
+
+    # 2. Opt-in risk_off_skip_empty=True -> SCHEDULED skips, MANUAL still runs
+    settings.risk_off_skip_empty = True
+    res_skip = await sched.run_trading_cycle("SCHEDULED")
+    assert res_skip["status"] == "RISK_OFF_SKIP"
+    assert res_skip["cost_eur"] == 0.0
+    assert ai_calls["n"] == 1
+
+    res_manual = await sched.run_trading_cycle("MANUAL")
+    assert res_manual["status"] == "COMPLETED"
+    assert ai_calls["n"] == 2
     db.close()
 
 
@@ -239,6 +251,8 @@ def test_coinbase_config_exposes_gemini_api_key_in_options():
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     opt_keys = list(cfg["options"].keys())
     assert opt_keys[0] == "gemini_api_key"
+    assert "risk_off_skip_empty" in opt_keys
+    assert cfg["options"]["risk_off_skip_empty"] is False
     assert set(opt_keys) == set(cfg["schema"].keys())
 
 
@@ -250,10 +264,10 @@ def test_coinbase_fastapi_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.3.1"
+        assert h["version"] == "1.3.2"
         assert h["trading_profile"] == "coinbase_spot"
 
-        static_resp = client.get("/static/app.js?v=1.3.1")
+        static_resp = client.get("/static/app.js?v=1.3.2")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 

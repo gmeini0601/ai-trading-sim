@@ -2,6 +2,11 @@
 
 Alle wesentlichen Änderungen an den Home Assistant Add-ons **AI Trading Sim** (`ai_trading_sim/`) und **AI Trading Sim - Coinbase Spot** (`ai_trading_sim_coinbase/`) werden hier dokumentiert.
 
+## [1.3.2] - 2026-12-10
+- **Aktives Trading auch bei `Extreme Fear` / `RISK_OFF` (`risk_off_skip_empty: false`):** Deaktiviert den automatischen KI-Sparmodus im Standard (`risk_off_skip_empty` ist jetzt opt-in in `config.yaml`, Standard `false`), damit die 30-Tage-Coinbase-Spot-Simulation auch in anhaltenden `Extreme Fear`-Phasen (`Fear & Greed <= 15`) regulär analysiert und handelt.
+- **Manuelle Zyklen überspringen nie mehr:** Selbst bei explizit aktiviertem KI-Sparmodus löst der Button *„Manueller Zyklus jetzt starten“* (`MANUAL`) ab sofort immer eine vollständige KI-Analyse aus (nur geplante Zyklen nutzen das opt-in Cash-Gate).
+- **Spot-Prompt-Optimierung:** Schärft die `spot_long_only`-Regeln in `ai_trader.py` auf `CRV >= 1,8` nach Gebühren und selektives `1,0x` Spot-Rebound- & Ausbruchs-Trading in `RISK_OFF`-/`Extreme Fear`-Märkten (mit engem Stop-Loss statt Dauer-`HOLD`).
+
 ## [1.3.1] - 2026-12-10
 - **Konfiguration UI-Fix (`gemini_api_key`):** Hinterlegt `gemini_api_key: ""` (sowie `cryptopanic_api_key` / `finnhub_api_key`) explizit an erster Stelle in `options:` beider `config.yaml`-Dateien, sodass das Eingabefeld für den Google Gemini API-Key in Home Assistant immer sofort sichtbar angezeigt wird (ohne den Toggle „Nicht verwendete optionale Optionen“).
 

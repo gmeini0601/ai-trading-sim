@@ -232,8 +232,11 @@ class TradingScheduler:
                 except (TypeError, ValueError):
                     is_crash_fng = False
 
-                if self.settings.risk_off_skip_empty and len(open_positions) == 0 and (
-                    regime_name == "RISK_OFF" or is_crash_fng
+                if (
+                    trigger_source == "SCHEDULED"
+                    and self.settings.risk_off_skip_empty
+                    and len(open_positions) == 0
+                    and (regime_name == "RISK_OFF" or is_crash_fng)
                 ):
                     skip_msg = "RISK_OFF – Spot-Long-Only wartet in Cash"
                     logger.info(

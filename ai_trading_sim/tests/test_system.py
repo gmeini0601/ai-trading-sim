@@ -320,7 +320,11 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.1.0"
+        assert h["version"] == "1.1.1"
+
+        static_resp = client.get("/static/app.js?v=1.1.1")
+        assert static_resp.status_code == 200
+        assert "no-cache" in static_resp.headers.get("cache-control", "")
 
         dash = client.get("/api/dashboard").json()
         assert "macro_regime" in dash

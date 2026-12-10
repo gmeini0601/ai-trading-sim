@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -22,6 +22,7 @@ from app.settings import configure_logging, load_settings
 from app.trading_engine import TradingEngine, calc_unrealized_pnl
 from app.universe import ASSET_MAP, ASSET_UNIVERSE
 
+APP_VERSION = "1.1.1"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
@@ -62,7 +63,8 @@ class UpdateSlTpRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logger.info(
-        "AI Trading Sim v1.1.0 startet (Datenverzeichnis=%s, Optionen=%s)",
+        "AI Trading Sim v%s startet (Datenverzeichnis=%s, Optionen=%s)",
+        APP_VERSION,
         settings.data_dir,
         settings.options_source,
     )
@@ -77,10 +79,19 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="AI Trading Sim",
-    version="1.1.0",
+    version=APP_VERSION,
     description="KI-Paper-Trading-Simulation (Home Assistant Add-on)",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def add_static_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -97,7 +108,7 @@ async def serve_dashboard() -> FileResponse:
 async def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "1.1.0",
+        "version": APP_VERSION,
         "sqlite_journal_mode": db.get_pragma("journal_mode"),
         "paused": trading_engine.is_paused(),
         "cycle_running": scheduler.is_cycle_running,
@@ -115,7 +126,7 @@ async def get_dashboard() -> dict[str, Any]:
     }
     payload = analytics.get_dashboard_payload(spots)
     payload["macro_regime"] = market_data.macro_regime
-    payload["system"]["version"] = "1.1.0"
+    payload["system"]["version"] = APP_VERSION
     payload["system"]["cycle_running"] = scheduler.is_cycle_running
     payload["system"]["last_market_update"] = market_data.last_snapshot_at
     payload["system"]["eurusd_rate"] = market_data.last_eurusd_rate

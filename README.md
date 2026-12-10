@@ -1,6 +1,6 @@
 # AI Trading Sim (Home Assistant App-Repository)
 
-Dieses Repository enthält das Home Assistant Add-on / App **`AI Trading Sim`** (`ai_trading_sim/`, aktuell **v1.1.0**).
+Dieses Repository enthält das Home Assistant Add-on / App **`AI Trading Sim`** (`ai_trading_sim/`, aktuell **v1.1.1**).
 
 ## Installation in Home Assistant
 

@@ -896,7 +896,12 @@
   }
 
   function bindEvents() {
-    $("btn-toggle-theme").addEventListener("click", () => {
+    const on = (id, event, handler) => {
+      const el = $(id);
+      if (el) el.addEventListener(event, handler);
+    };
+
+    on("btn-toggle-theme", "click", () => {
       applyTheme(state.theme === "dark" ? "light" : "dark");
     });
 
@@ -912,9 +917,9 @@
       });
     });
 
-    $("filter-history-class").addEventListener("change", renderTrades);
-    $("filter-history-side").addEventListener("change", renderTrades);
-    $("filter-universe-class").addEventListener("change", renderUniverse);
+    on("filter-history-class", "change", renderTrades);
+    on("filter-history-side", "change", renderTrades);
+    on("filter-universe-class", "change", renderUniverse);
 
     // Global delegated click handlers for charts, SL/TP modal, manual close & reasoning toggles
     document.body.addEventListener("click", async (ev) => {
@@ -968,21 +973,23 @@
       }
     });
 
-    $("btn-close-chart-modal").addEventListener("click", () => {
-      $("modal-chart").classList.add("hidden");
+    on("btn-close-chart-modal", "click", () => {
+      const modal = $("modal-chart");
+      if (modal) modal.classList.add("hidden");
     });
-    $("modal-chart").addEventListener("click", (ev) => {
+    on("modal-chart", "click", (ev) => {
       if (ev.target === $("modal-chart")) $("modal-chart").classList.add("hidden");
     });
 
-    $("btn-close-sltp-modal").addEventListener("click", () => {
-      $("modal-sltp").classList.add("hidden");
+    on("btn-close-sltp-modal", "click", () => {
+      const modal = $("modal-sltp");
+      if (modal) modal.classList.add("hidden");
     });
-    $("modal-sltp").addEventListener("click", (ev) => {
+    on("modal-sltp", "click", (ev) => {
       if (ev.target === $("modal-sltp")) $("modal-sltp").classList.add("hidden");
     });
 
-    $("form-sltp").addEventListener("submit", async (ev) => {
+    on("form-sltp", "submit", async (ev) => {
       ev.preventDefault();
       const posId = Number($("sltp-pos-id").value);
       const sl = Number($("input-stop-loss").value);
@@ -1000,7 +1007,7 @@
       }
     });
 
-    $("btn-toggle-pause").addEventListener("click", async () => {
+    on("btn-toggle-pause", "click", async () => {
       const endpoint = state.isPaused ? "api/control/resume" : "api/control/pause";
       try {
         const res = await apiSend(endpoint, "POST");
@@ -1011,8 +1018,9 @@
       }
     });
 
-    $("btn-run-cycle").addEventListener("click", async () => {
+    on("btn-run-cycle", "click", async () => {
       const btn = $("btn-run-cycle");
+      if (!btn) return;
       btn.disabled = true;
       const prev = btn.textContent;
       btn.textContent = "Analysiere Märkte…";
@@ -1028,8 +1036,9 @@
       }
     });
 
-    $("btn-run-review").addEventListener("click", async () => {
+    on("btn-run-review", "click", async () => {
       const btn = $("btn-run-review");
+      if (!btn) return;
       btn.disabled = true;
       try {
         const res = await apiSend("api/control/run-review", "POST");
@@ -1043,7 +1052,7 @@
     });
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
+  function initApp() {
     let saved = "dark";
     try {
       saved = localStorage.getItem(THEME_STORAGE_KEY) || "dark";
@@ -1052,5 +1061,11 @@
     bindEvents();
     refreshAll();
     setInterval(refreshAll, 15000);
-  });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initApp);
+  } else {
+    initApp();
+  }
 })();

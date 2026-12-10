@@ -1,5 +1,5 @@
 name: "AI Trading Sim"
-version: "1.1.0"
+version: "1.1.1"
 slug: "ai_trading_sim"
 description: "Vollautomatische KI-Paper-Trading-Simulation mit Google Gemini API, Marktdaten-Analyse (ccxt/yfinance/pandas-ta), Trailing-Stop, HA-Sensoren und Ingress-Dashboard."
 arch:

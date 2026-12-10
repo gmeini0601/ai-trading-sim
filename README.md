@@ -1,6 +1,6 @@
 # AI Trading Sim (Home Assistant App-Repository)
 
-Dieses Repository enthält zwei parallel nutzbare Home Assistant Add-ons / Apps (aktuell **v1.3.0**):
+Dieses Repository enthält zwei parallel nutzbare Home Assistant Add-ons / Apps (aktuell **v1.3.1**):
 
 1. **`AI Trading Sim`** ([`ai_trading_sim/`](ai_trading_sim/README.md), Port `8099`): Vollautomatische Multi-Asset-Simulation (`10.000 USD` Startkapital, 32 Werte, Long/Short bis 3x/5x Hebel, inkl. **1x-Spot-Long-Benchmark** und optionalem X-API-Abruf mit `/share`-Cache-Export).
 2. **`AI Trading Sim - Coinbase Spot`** ([`ai_trading_sim_coinbase/`](ai_trading_sim_coinbase/README.md), Port `8098`): Exakter **1:1-Zwilling für Coinbase Advanced Spot** (`1.000 USD` Startkapital, 12% Max-Margin, strikt **1,0x Long-Only**, 10 liquide Spot-Coins, `0,40%` Order-Gebühr + `0,05%` Slippage, `RISK_OFF` KI-Sparmodus & kostenloser Shared X-Cache).

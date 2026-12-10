@@ -230,6 +230,18 @@ async def test_coinbase_ha_entities_do_not_collide(tmp_path: Path, monkeypatch: 
     assert any(u.endswith("/states/binary_sensor.ai_trading_sim_coinbase_notbremse") for u in posted)
 
 
+def test_coinbase_config_exposes_gemini_api_key_in_options():
+    import yaml
+
+    cfg_path = Path(__file__).resolve().parent.parent / "config.yaml"
+    if not cfg_path.exists():
+        return
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    opt_keys = list(cfg["options"].keys())
+    assert opt_keys[0] == "gemini_api_key"
+    assert set(opt_keys) == set(cfg["schema"].keys())
+
+
 def test_coinbase_fastapi_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     import importlib
@@ -238,8 +250,12 @@ def test_coinbase_fastapi_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.3.0"
+        assert h["version"] == "1.3.1"
         assert h["trading_profile"] == "coinbase_spot"
+
+        static_resp = client.get("/static/app.js?v=1.3.1")
+        assert static_resp.status_code == 200
+        assert "no-cache" in static_resp.headers.get("cache-control", "")
 
         dash = client.get("/api/dashboard").json()
         assert dash["system"]["spot_long_only"] is True

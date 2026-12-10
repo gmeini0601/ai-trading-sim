@@ -219,7 +219,7 @@
     state.isPaused = Boolean(s.is_paused);
 
     const appTitle = sys.app_title || "AI Trading Sim";
-    const ver = sys.version || "1.3.0";
+    const ver = sys.version || "1.3.1";
     document.title = `${appTitle} v${ver} — KI-Paper-Trading-Dashboard`;
     if ($("app-main-title")) $("app-main-title").textContent = appTitle;
     if ($("version-badge")) $("version-badge").textContent = `v${ver}`;

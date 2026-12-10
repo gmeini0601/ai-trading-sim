@@ -2,6 +2,11 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim** werden in dieser Datei dokumentiert.
 
+## [1.3.1] - 2026-12-10
+
+### Behoben
+- Hinterlegt `gemini_api_key: ""`, `finnhub_api_key: ""` und `cryptopanic_api_key: ""` explizit in `options:` der `config.yaml`, sodass alle API-Key-Eingabefelder in Home Assistant direkt sichtbar sind.
+
 ## [1.3.0] - 2026-12-10
 
 ### Geändert & Hinzugefügt

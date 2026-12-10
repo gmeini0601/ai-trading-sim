@@ -2,6 +2,9 @@
 
 Alle wesentlichen Änderungen an den Home Assistant Add-ons **AI Trading Sim** (`ai_trading_sim/`) und **AI Trading Sim - Coinbase Spot** (`ai_trading_sim_coinbase/`) werden hier dokumentiert.
 
+## [1.3.1] - 2026-12-10
+- **Konfiguration UI-Fix (`gemini_api_key`):** Hinterlegt `gemini_api_key: ""` (sowie `cryptopanic_api_key` / `finnhub_api_key`) explizit an erster Stelle in `options:` beider `config.yaml`-Dateien, sodass das Eingabefeld für den Google Gemini API-Key in Home Assistant immer sofort sichtbar angezeigt wird (ohne den Toggle „Nicht verwendete optionale Optionen“).
+
 ## [1.3.0] - 2026-12-10
 - **X-API-Kostenoptimierung & gemeinsamer `/share`-Cache (`map: [share:rw]`):** `GET /2/tweets/search/recent` ohne `expansions=author_id` (`user_reads = 0` pro Suchlauf), `max_results=10`, lokale `author_id → @username` Map (`bot_state.x_author_id_map` + einmaliger `/2/users/by`-Bootstrap), fokussierte Standard-Accounts (`tier10k,whale_alert,lookonchain,glassnodealerts,elonmusk,saylor,VitalikButerin,brian_armstrong`), 30-Min.-Intervall und Atom-Export nach `/share/ai_trading_sim_x_cache.json`.
 - **1x-Spot-Long-Only Live-Benchmark (`spot_long_benchmark`):** Berechnet in der Analyse aller abgeschlossenen `CRYPTO`-`LONG`-Trades den auf `1,0x` Spot (`margin_usd`) normalisierten Netto-PnL inkl. `0,40%` Spot-Gebühr pro Order (`0,80%` Roundtrip) mit eigener Vergleichsbox im Tab „Analyse & KI-Reviews“.

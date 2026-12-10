@@ -2,6 +2,11 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim - Coinbase Spot** werden hier dokumentiert.
 
+## [1.3.1] - 2026-12-10
+
+### Behoben
+- Hinterlegt `gemini_api_key: ""` (an erster Stelle) und `cryptopanic_api_key: ""` explizit unter `options:` in `config.yaml`, sodass das Eingabefeld für den Google Gemini API-Key in der Home-Assistant-Konfiguration direkt sichtbar ist.
+
 ## [1.3.0] - 2026-12-10
 
 ### Hinzugefügt

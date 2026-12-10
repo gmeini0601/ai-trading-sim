@@ -335,9 +335,9 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.3.0"
+        assert h["version"] == "1.3.1"
 
-        static_resp = client.get("/static/app.js?v=1.3.0")
+        static_resp = client.get("/static/app.js?v=1.3.1")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 
@@ -884,4 +884,17 @@ async def test_coinbase_spot_risk_off_and_extreme_fear_ai_skip(tmp_path: Path):
     assert res3["status"] == "COMPLETED"
     assert ai_calls["n"] == 1
     db.close()
+
+
+def test_config_exposes_gemini_api_key_in_options():
+    import yaml
+
+    cfg_path = Path(__file__).resolve().parent.parent / "config.yaml"
+    if not cfg_path.exists():
+        return
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    opt_keys = list(cfg["options"].keys())
+    assert opt_keys[0] == "gemini_api_key"
+    assert set(opt_keys) == set(cfg["schema"].keys())
+
 

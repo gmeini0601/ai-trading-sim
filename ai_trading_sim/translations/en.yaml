@@ -1,0 +1,45 @@
+configuration:
+  gemini_api_key:
+    name: "Google Gemini API Key"
+    description: "API key from Google AI Studio. Never hardcoded."
+  gemini_model:
+    name: "Gemini Model ID"
+    description: "E.g. gemini-3.1-pro-preview or gemini-2.5-pro."
+  thinking_level:
+    name: "Thinking Level"
+    description: "Reasoning depth for the Chief Trader (LOW, MEDIUM, or HIGH)."
+  daily_api_cost_limit_eur:
+    name: "Daily API Cost Limit (EUR)"
+    description: "Pauses AI calls for the remainder of the day when this cap is reached."
+  initial_capital_usd:
+    name: "Initial Virtual Capital (USD)"
+    description: "Starting equity for a new 30-day simulation (default: 10,000 USD)."
+  cycle_interval_minutes:
+    name: "Analysis Cycle Interval (Minutes)"
+    description: "Interval for market data, screener, and Chief Trader (default: 20 min)."
+  monitor_interval_seconds:
+    name: "SL/TP Monitor Interval (Seconds)"
+    description: "Check interval for open positions (60–120 seconds)."
+  shortlist_max_assets:
+    name: "Max Shortlist Assets"
+    description: "Maximum assets forwarded to the AI prompt (6–8 recommended)."
+  crypto_exchange:
+    name: "Crypto Exchange (ccxt Public API)"
+    description: "auto uses Kraken/KuCoin/Binance with automatic fallback."
+  finnhub_api_key:
+    name: "Finnhub API Key (Optional)"
+    description: "Optional API key for additional financial headlines."
+  cryptopanic_api_key:
+    name: "CryptoPanic API Key (Optional)"
+    description: "Optional API key for crypto news feeds."
+  review_timezone:
+    name: "Daily Review Timezone (23:55)"
+    description: "IANA timezone for the 23:55 daily AI review (default: Europe/Berlin)."
+  simulation_days:
+    name: "Simulation Horizon (Days)"
+    description: "Target duration of the paper-trading simulation (default: 30 days)."
+  log_level:
+    name: "Log Level"
+    description: "Logging verbosity."
+network:
+  8099/tcp: "Direct HTTP dashboard port (optional alongside HA Ingress)"

@@ -1,0 +1,23 @@
+services:
+  ai-trading-sim:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ai-trading-sim
+    restart: unless-stopped
+    ports:
+      - "8099:8099"
+    volumes:
+      - ./data:/data
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATA_DIR=/data
+      - TZ=Europe/Berlin
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8099/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

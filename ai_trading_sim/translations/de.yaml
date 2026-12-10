@@ -1,0 +1,45 @@
+configuration:
+  gemini_api_key:
+    name: "Google Gemini API-Key"
+    description: "API-Key aus Google AI Studio. Wird niemals im Code gespeichert."
+  gemini_model:
+    name: "Gemini Modell-ID"
+    description: "Z. B. gemini-3.1-pro-preview oder gemini-2.5-pro."
+  thinking_level:
+    name: "Thinking-Tiefe"
+    description: "Denktiefe für den Chef-Trader (LOW, MEDIUM oder HIGH)."
+  daily_api_cost_limit_eur:
+    name: "Tages-API-Kostenlimit (EUR)"
+    description: "Pausiert KI-Zyklen für den Rest des Tages bei Erreichen dieses Budgets."
+  initial_capital_usd:
+    name: "Virtuelles Startkapital (USD)"
+    description: "Startkapital für eine neue 30-Tage-Simulation (Standard: 10.000 USD)."
+  cycle_interval_minutes:
+    name: "Analyse-Intervall (Minuten)"
+    description: "Intervall für Marktdaten-Abruf, Screener und Chef-Trader (Standard: 20 Min.)."
+  monitor_interval_seconds:
+    name: "SL/TP-Monitor-Intervall (Sekunden)"
+    description: "Prüfintervall für offene Positionen (60–120 Sekunden)."
+  shortlist_max_assets:
+    name: "Max. Shortlist-Größe"
+    description: "Maximale Anzahl Assets für den KI-Prompt (6–8 empfohlen)."
+  crypto_exchange:
+    name: "Krypto-Börse (ccxt Public API)"
+    description: "auto nutzt Kraken/KuCoin/Binance mit automatischem Fallback."
+  finnhub_api_key:
+    name: "Finnhub API-Key (optional)"
+    description: "Optionaler API-Key für zusätzliche Finanznachrichten."
+  cryptopanic_api_key:
+    name: "CryptoPanic API-Key (optional)"
+    description: "Optionaler API-Key für Krypto-News-Feeds."
+  review_timezone:
+    name: "Zeitzone für Tages-Review (23:55 Uhr)"
+    description: "IANA-Zeitzone für das tägliche Fehler-Review (Standard: Europe/Berlin)."
+  simulation_days:
+    name: "Simulationsdauer (Tage)"
+    description: "Zielhorizont der Paper-Trading-Simulation (Standard: 30 Tage)."
+  log_level:
+    name: "Log-Level"
+    description: "Detailgrad der Systemprotokolle."
+network:
+  8099/tcp: "Direkter HTTP-Zugriff auf das Dashboard (optional neben Ingress)"

@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+
+@dataclass
+class Settings:
+    gemini_api_key: str
+    gemini_model: str
+    thinking_level: str
+    daily_api_cost_limit_eur: float
+    initial_capital_usd: float
+    cycle_interval_minutes: int
+    monitor_interval_seconds: int
+    shortlist_max_assets: int
+    crypto_exchange: str
+    finnhub_api_key: str
+    cryptopanic_api_key: str
+    review_timezone: str
+    simulation_days: int
+    log_level: str
+    data_dir: Path
+    options_source: str
+
+
+def _resolve_data_dir() -> Path:
+    env_dir = os.environ.get("DATA_DIR", "").strip()
+    if env_dir:
+        path = Path(env_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    ha_data = Path("/data")
+    if ha_data.exists() and os.access(ha_data, os.W_OK):
+        return ha_data
+
+    local_data = Path.cwd() / "data"
+    local_data.mkdir(parents=True, exist_ok=True)
+    return local_data
+
+
+def _read_options_json(options_path: Path) -> dict[str, Any]:
+    if not options_path.exists():
+        return {}
+    try:
+        with options_path.open("r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, dict):
+            return raw
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Konnte %s nicht laden: %s", options_path, exc)
+    return {}
+
+
+def _pick(
+    options: dict[str, Any],
+    opt_key: str,
+    env_key: str,
+    default: Any,
+    cast: type,
+) -> Any:
+    val = options.get(opt_key)
+    if val is not None and str(val).strip() != "":
+        try:
+            return cast(val)
+        except Exception:
+            pass
+    env_val = os.environ.get(env_key)
+    if env_val is not None and env_val.strip() != "":
+        try:
+            return cast(env_val.strip())
+        except Exception:
+            pass
+    return cast(default)
+
+
+def load_settings() -> Settings:
+    load_dotenv(override=False)
+
+    data_dir = _resolve_data_dir()
+    options_path = Path(os.environ.get("OPTIONS_JSON_PATH", str(data_dir / "options.json")))
+    if not options_path.exists() and Path("/data/options.json").exists():
+        options_path = Path("/data/options.json")
+
+    options = _read_options_json(options_path)
+    source = str(options_path) if options else "env/.env"
+
+    log_level = str(
+        _pick(options, "log_level", "LOG_LEVEL", "info", str)
+    ).strip().lower()
+    if log_level not in {"debug", "info", "warning", "error", "critical"}:
+        log_level = "info"
+
+    thinking_level = str(
+        _pick(options, "thinking_level", "THINKING_LEVEL", "HIGH", str)
+    ).strip().upper()
+    if thinking_level not in {"LOW", "MEDIUM", "HIGH"}:
+        thinking_level = "HIGH"
+
+    monitor_seconds = max(
+        60,
+        min(120, _pick(options, "monitor_interval_seconds", "MONITOR_INTERVAL_SECONDS", 60, int)),
+    )
+    cycle_minutes = max(
+        5,
+        min(240, _pick(options, "cycle_interval_minutes", "CYCLE_INTERVAL_MINUTES", 20, int)),
+    )
+    shortlist_max = max(
+        4,
+        min(12, _pick(options, "shortlist_max_assets", "SHORTLIST_MAX_ASSETS", 8, int)),
+    )
+
+    crypto_exchange = str(
+        _pick(options, "crypto_exchange", "CRYPTO_EXCHANGE", "auto", str)
+    ).strip().lower()
+    if crypto_exchange not in {"auto", "binance", "kraken", "kucoin"}:
+        crypto_exchange = "auto"
+
+    return Settings(
+        gemini_api_key=str(_pick(options, "gemini_api_key", "GEMINI_API_KEY", "", str)).strip(),
+        gemini_model=str(
+            _pick(options, "gemini_model", "GEMINI_MODEL", "gemini-3.1-pro-preview", str)
+        ).strip(),
+        thinking_level=thinking_level,
+        daily_api_cost_limit_eur=max(
+            0.05,
+            _pick(options, "daily_api_cost_limit_eur", "DAILY_API_COST_LIMIT_EUR", 1.50, float),
+        ),
+        initial_capital_usd=max(
+            100.0,
+            _pick(options, "initial_capital_usd", "INITIAL_CAPITAL_USD", 10000.0, float),
+        ),
+        cycle_interval_minutes=cycle_minutes,
+        monitor_interval_seconds=monitor_seconds,
+        shortlist_max_assets=shortlist_max,
+        crypto_exchange=crypto_exchange,
+        finnhub_api_key=str(_pick(options, "finnhub_api_key", "FINNHUB_API_KEY", "", str)).strip(),
+        cryptopanic_api_key=str(
+            _pick(options, "cryptopanic_api_key", "CRYPTOPANIC_API_KEY", "", str)
+        ).strip(),
+        review_timezone=str(
+            _pick(options, "review_timezone", "REVIEW_TIMEZONE", "Europe/Berlin", str)
+        ).strip(),
+        simulation_days=max(1, _pick(options, "simulation_days", "SIMULATION_DAYS", 30, int)),
+        log_level=log_level,
+        data_dir=data_dir,
+        options_source=source,
+    )
+
+
+def configure_logging(level_name: str) -> None:
+    level = getattr(logging, level_name.upper(), logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        force=True,
+    )
+    # Keep noisy HTTP/CCXT/yfinance debug logs readable
+    for noisy in ("httpx", "httpcore", "urllib3", "ccxt", "yfinance", "peewee"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)

@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from enum import Enum
+from typing import Any
+
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, Field
+
+from app.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+
+class OrderAction(str, Enum):
+    BUY_LONG = "BUY_LONG"
+    SELL_SHORT = "SELL_SHORT"
+    CLOSE = "CLOSE"
+    HOLD = "HOLD"
+
+
+class AIOrderDecision(BaseModel):
+    action: OrderAction
+    asset: str = Field(description="Exaktes Asset-Symbol aus der Shortlist, z. B. BTC/USDT oder NVDA")
+    margin_usd: float = Field(ge=0.0, description="Einsatz/Margin in USD (max 20% Gesamtkapital, 0 bei CLOSE/HOLD)")
+    leverage: float = Field(ge=0.0, description="Hebel: 1.0 bis 3.0 für Krypto, 1.0 bis 5.0 für Aktien/Rohstoffe/Indizes (0 oder 1 bei HOLD/CLOSE)")
+    stop_loss: float = Field(ge=0.0, description="Pflicht-Stop-Loss-Kurs in USD (0 bei HOLD/CLOSE)")
+    take_profit: float = Field(ge=0.0, description="Pflicht-Take-Profit-Kurs in USD (0 bei HOLD/CLOSE)")
+    confidence: int = Field(ge=0, le=100, description="Überzeugungsgrad von 0 bis 100")
+    reasoning: str = Field(description="Präzise Begründung auf Deutsch, maximal 3 Sätze.")
+
+
+class DailyReviewOutput(BaseModel):
+    summary: str = Field(description="Kompakte Tageszusammenfassung auf Deutsch (max. 4 Sätze).")
+    mistakes: list[str] = Field(description="Identifizierte Fehler oder Schwachstellen des Tages auf Deutsch.")
+    lessons_learned: list[str] = Field(
+        min_length=3,
+        max_length=5,
+        description="3 bis 5 konkrete, umsetzbare Regeln ('Lessons Learned') für den Folgetag auf Deutsch.",
+    )
+    rating_score: int = Field(ge=1, le=10, description="Qualitätsbewertung des heutigen Tradings (1-10).")
+
+
+def calculate_gemini_cost(
+    input_tokens: int,
+    output_tokens: int,
+    thinking_tokens: int,
+    total_tokens: int,
+    eurusd_rate: float,
+) -> tuple[float, float]:
+    """
+    Calculate API cost in USD and EUR using Gemini Pro paid-tier rates:
+    <= 200k input tokens: $2.00 / 1M input, $12.00 / 1M output+thinking
+    > 200k input tokens:  $4.00 / 1M input, $18.00 / 1M output+thinking
+    """
+    billed_output = max(output_tokens + thinking_tokens, max(0, total_tokens - input_tokens))
+    if input_tokens > 200_000:
+        in_rate, out_rate = 4.00, 18.00
+    else:
+        in_rate, out_rate = 2.00, 12.00
+
+    cost_usd = (input_tokens * in_rate + billed_output * out_rate) / 1_000_000.0
+    fx = eurusd_rate if eurusd_rate and 0.5 < eurusd_rate < 2.5 else 1.08
+    cost_eur = cost_usd / fx
+    return round(cost_usd, 6), round(cost_eur, 6)
+
+
+def extract_usage_metrics(response: Any, eurusd_rate: float) -> dict[str, Any]:
+    usage = getattr(response, "usage_metadata", None)
+    input_tokens = int(getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
+    output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
+    thinking_tokens = int(getattr(usage, "thoughts_token_count", 0) or 0) if usage else 0
+    total_tokens = int(getattr(usage, "total_token_count", 0) or 0) if usage else 0
+    cost_usd, cost_eur = calculate_gemini_cost(
+        input_tokens, output_tokens, thinking_tokens, total_tokens, eurusd_rate
+    )
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "thinking_tokens": thinking_tokens,
+        "total_tokens": total_tokens,
+        "cost_usd": cost_usd,
+        "cost_eur": cost_eur,
+    }
+
+
+def _parse_json_response(response: Any) -> Any:
+    parsed = getattr(response, "parsed", None)
+    if parsed is not None:
+        if isinstance(parsed, list):
+            return [p.model_dump(mode="json") if isinstance(p, BaseModel) else p for p in parsed]
+        if isinstance(parsed, BaseModel):
+            return parsed.model_dump(mode="json")
+        return parsed
+
+    raw_text = (getattr(response, "text", None) or "").strip()
+    if raw_text.startswith("```"):
+        lines = raw_text.splitlines()
+        if len(lines) >= 3:
+            raw_text = "\n".join(lines[1:-1]).strip()
+    return json.loads(raw_text)
+
+
+class AITrader:
+    """Stage 2 (Chef-Trader) & Stage 3 (Daily Review) powered by google-genai SDK + Thinking."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._client: genai.Client | None = None
+
+    def _get_client(self) -> genai.Client:
+        if self._client is None:
+            if not self.settings.gemini_api_key:
+                raise RuntimeError("GEMINI_API_KEY ist nicht gesetzt.")
+            self._client = genai.Client(api_key=self.settings.gemini_api_key)
+        return self._client
+
+    def _model_candidates(self) -> list[str]:
+        candidates = [self.settings.gemini_model, "gemini-2.5-pro", "gemini-pro-latest"]
+        seen: list[str] = []
+        for m in candidates:
+            m_clean = (m or "").strip()
+            if m_clean and m_clean not in seen:
+                seen.append(m_clean)
+        return seen
+
+    def _build_thinking_config(self, model_id: str) -> types.ThinkingConfig | None:
+        lower = model_id.lower()
+        if "2.5" in lower:
+            budget_map = {"LOW": 1024, "MEDIUM": 2048, "HIGH": 4096}
+            return types.ThinkingConfig(
+                thinking_budget=budget_map.get(self.settings.thinking_level, 4096)
+            )
+        if any(tag in lower for tag in ("3.", "3-", "4.", "4-", "pro-latest")):
+            return types.ThinkingConfig(thinking_level=self.settings.thinking_level)
+        return None
+
+    def _generate_structured_sync(
+        self,
+        system_instruction: str,
+        user_payload_json: str,
+        response_schema: Any,
+    ) -> tuple[Any, str, Any]:
+        client = self._get_client()
+        last_err: Exception | None = None
+
+        for model_id in self._model_candidates():
+            thinking_cfg = self._build_thinking_config(model_id)
+            configs_to_try: list[types.GenerateContentConfig] = [
+                types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                    thinking_config=thinking_cfg,
+                )
+            ]
+            if thinking_cfg is not None:
+                configs_to_try.append(
+                    types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        response_mime_type="application/json",
+                        response_schema=response_schema,
+                    )
+                )
+
+            for cfg in configs_to_try:
+                try:
+                    resp = client.models.generate_content(
+                        model=model_id,
+                        contents=user_payload_json,
+                        config=cfg,
+                    )
+                    parsed = _parse_json_response(resp)
+                    return parsed, model_id, resp
+                except Exception as exc:
+                    last_err = exc
+                    logger.warning("Gemini Call (%s) fehlgeschlagen: %s", model_id, exc)
+
+        raise RuntimeError(f"Alle Gemini-Modelle fehlgeschlagen: {last_err}")
+
+    def _build_chef_trader_system_prompt(self, recent_lessons: list[dict[str, Any]]) -> str:
+        lessons_block = "Keine bisherigen Tages-Reviews vorhanden."
+        if recent_lessons:
+            lines: list[str] = []
+            for rev in recent_lessons:
+                date_str = rev.get("review_date", "")
+                for lesson in rev.get("lessons_learned", []):
+                    lines.append(f"- [{date_str}] {lesson}")
+            if lines:
+                lessons_block = "\n".join(lines)
+
+        return (
+            "Du bist ein disziplinierter, quantitativer Chef-Trader für ein vollautomatisches "
+            "Multi-Asset Paper-Trading-System (10.000 USD Startkapital, 30-Tage-Simulation).\n\n"
+            "HARTE RISIKOREGELN (werden zusätzlich strikt im Python-Code geprüft):\n"
+            "1. Max. Positionsgröße: maximal 20% des aktuellen Gesamtkapitals (total_equity_usd) als Margin pro Trade.\n"
+            "2. Max. 5 offene Positionen gleichzeitig. Keine Doppelposition im selben Asset.\n"
+            "3. Hebel-Limits: Krypto max. 3.0x, Aktien/Edelmetalle/Rohstoffe/Indizes max. 5.0x.\n"
+            "4. Pflicht-Stop-Loss & Take-Profit bei jeder BUY_LONG / SELL_SHORT Order:\n"
+            "   - BUY_LONG: stop_loss < aktueller Kurs < take_profit (und SL sicher über Liquidationspreis).\n"
+            "   - SELL_SHORT: take_profit < aktueller Kurs < stop_loss (und SL sicher unter Liquidationspreis).\n"
+            "   - Nutze ATR(14) und 24h/7d High/Low für realistische SL/TP-Abstände mit CRV >= 1.8.\n"
+            "5. Gebühren (0,10%) + Slippage (0,02%) fallen je bei Eröffnung UND Schließung auf das Notional an "
+            "(ca. 0,24% Round-Trip auf gehebeltes Volumen). Vermeide Overtrading bei schwachen Signalen!\n"
+            "6. Für bestehende offene Positionen: gib CLOSE zurück, wenn sich das Setup invalidiert hat, oder HOLD.\n"
+            "7. Wenn kein klares Setup vorliegt, gib ein Array mit einem HOLD-Eintrag (asset='PORTFOLIO') zurück.\n"
+            "8. Alle 'reasoning'-Felder MÜSSEN auf Deutsch verfasst sein (maximal 3 prägnante Sätze).\n\n"
+            "LESSONS LEARNED AUS DEN LETZTEN TAGES-REVIEWS (strikt beachten!):\n"
+            f"{lessons_block}"
+        )
+
+    async def run_trading_cycle(
+        self,
+        portfolio_summary: dict[str, Any],
+        open_positions: list[dict[str, Any]],
+        shortlist: list[dict[str, Any]],
+        recent_lessons: list[dict[str, Any]],
+        eurusd_rate: float,
+    ) -> dict[str, Any]:
+        compact_positions = [
+            {
+                "asset": p["asset"],
+                "side": p["side"],
+                "entry_price": p["entry_price"],
+                "current_price": p["current_price"],
+                "margin_usd": p["margin_usd"],
+                "leverage": p["leverage"],
+                "stop_loss": p["stop_loss"],
+                "take_profit": p["take_profit"],
+                "unrealized_pnl_usd": p["unrealized_pnl_usd"],
+                "opened_at": p["opened_at"],
+            }
+            for p in open_positions
+        ]
+
+        user_payload = {
+            "depot_status": {
+                "total_equity_usd": portfolio_summary["total_equity_usd"],
+                "cash_usd": portfolio_summary["cash_usd"],
+                "max_margin_per_trade_usd": round(portfolio_summary["total_equity_usd"] * 0.20, 2),
+                "open_positions_count": portfolio_summary["open_positions_count"],
+                "max_open_positions": 5,
+                "daily_pnl_pct": portfolio_summary["daily_pnl_pct"],
+                "circuit_breaker_active": portfolio_summary["circuit_breaker_active"],
+            },
+            "offene_positionen": compact_positions,
+            "shortlist_assets": shortlist,
+        }
+
+        system_prompt = self._build_chef_trader_system_prompt(recent_lessons)
+        payload_str = json.dumps(user_payload, ensure_ascii=False)
+
+        parsed, model_used, resp = await asyncio.to_thread(
+            self._generate_structured_sync,
+            system_prompt,
+            payload_str,
+            list[AIOrderDecision],
+        )
+        decisions = parsed if isinstance(parsed, list) else []
+        usage = extract_usage_metrics(resp, eurusd_rate)
+        return {
+            "decisions": decisions,
+            "model_used": model_used,
+            "usage": usage,
+        }
+
+    async def run_daily_review(
+        self,
+        review_date: str,
+        portfolio_summary: dict[str, Any],
+        trades_today: list[dict[str, Any]],
+        open_positions: list[dict[str, Any]],
+        cycles_today: list[dict[str, Any]],
+        eurusd_rate: float,
+    ) -> dict[str, Any]:
+        system_prompt = (
+            "Du bist ein strenger Risiko- und Performance-Coach für ein KI-Trading-System. "
+            "Analysiere die heutigen abgeschlossenen Trades, abgelehnten Orders und offenen Positionen. "
+            "Identifiziere konkrete Fehler (z. B. Overtrading, zu enger Stop-Loss gegen ATR, zu hoher Hebel, "
+            "schlechtes Timing, Gegen-Trend-Einstiege) und formuliere 3 bis 5 messbare 'Lessons Learned' "
+            "auf Deutsch, die ab morgen im Chef-Trader-Prompt beachtet werden."
+        )
+
+        compact_trades = [
+            {
+                "asset": t["asset"],
+                "asset_class": t["asset_class"],
+                "side": t["side"],
+                "entry_price": t["entry_price"],
+                "exit_price": t["exit_price"],
+                "leverage": t["leverage"],
+                "net_pnl_usd": t["net_pnl_usd"],
+                "return_on_margin_pct": t["return_on_margin_pct"],
+                "fees_plus_slippage_usd": round(float(t["fees_usd"]) + float(t["slippage_usd"]), 2),
+                "close_reason": t["close_reason"],
+                "entry_reasoning": t["entry_reasoning"],
+            }
+            for t in trades_today
+        ]
+
+        rejected_today: list[Any] = []
+        for c in cycles_today:
+            try:
+                rej = json.loads(c.get("rejected_orders_json") or "[]")
+                rejected_today.extend(rej)
+            except Exception:
+                pass
+
+        user_payload = {
+            "review_date": review_date,
+            "portfolio_summary": portfolio_summary,
+            "abgeschlossene_trades_heute": compact_trades,
+            "offene_positionen_ende_tag": len(open_positions),
+            "abgelehnte_orders_heute": rejected_today[:20],
+            "ki_zyklen_heute": len(cycles_today),
+        }
+
+        parsed, model_used, resp = await asyncio.to_thread(
+            self._generate_structured_sync,
+            system_prompt,
+            json.dumps(user_payload, ensure_ascii=False),
+            DailyReviewOutput,
+        )
+        usage = extract_usage_metrics(resp, eurusd_rate)
+        return {
+            "review": parsed,
+            "model_used": model_used,
+            "usage": usage,
+        }

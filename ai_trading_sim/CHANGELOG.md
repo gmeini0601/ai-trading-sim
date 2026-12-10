@@ -2,6 +2,14 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim** werden in dieser Datei dokumentiert.
 
+## [1.2.1] - 2026-12-10
+
+### Hinzugefügt
+- **X-Bearer-Token-Kostenanzeige & HA-Sensor (`x_api_calls`):**
+  - Erfasst jeden X-API-v2-Abruf exakt nach Pay-Per-Use-Tarif (`$0,005` pro neuem Post + `$0,010` pro neuem User innerhalb eines UTC-Tages inkl. 24h-Deduplizierung) in SQLite (`x_api_calls`) samt Rückberechnung (`x_cost_backfill_v121`) bereits abgerufener X-Posts.
+  - Getrennte Kostenaufschlüsselung in der API-Kosten-Kachel (`Gemini` vs. `X-API`), im News-Header (`#x-api-cost-pill`) sowie in der Schutzleiste (`X-Social: Aktiv (EUR · Posts)`).
+  - Neuer nativer Home-Assistant-Sensor `sensor.ai_trading_sim_x_api_kosten_heute` sowie kombiniertes Tages-Budget-Limit über Gemini + X API.
+
 ## [1.2.0] - 2026-12-10
 
 ### Hinzugefügt

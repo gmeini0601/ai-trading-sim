@@ -189,7 +189,12 @@
     $("guard-earnings").textContent = `Earnings-Schutz: ${sys.earnings_blackout_hours ?? 48}h`;
     const xGuard = $("guard-xsocial");
     if (xGuard) {
-      xGuard.textContent = `X-Social: ${sys.x_social_enabled ? "Aktiv" : "Aus"}`;
+      const apiCosts = data.api_costs || {};
+      const xToday = Number(apiCosts.x_today_eur || 0).toFixed(2);
+      const xPosts = Number(apiCosts.x_today_posts || 0);
+      xGuard.textContent = sys.x_social_enabled
+        ? `X-Social: Aktiv (${xToday} € · ${xPosts} Posts)`
+        : "X-Social: Aus";
     }
     $("guard-ha").textContent = `HA-Sensoren: ${sys.ha_bridge_connected ? "Verbunden" : "Lokal"}`;
   }
@@ -271,9 +276,22 @@
 
     const todayEur = Number(api.today_eur || 0);
     const monthEur = Number(api.month_eur || 0);
+    const geminiToday = Number(api.gemini_today_eur || 0);
+    const xTodayEur = Number(api.x_today_eur || 0);
+    const xMonthEur = Number(api.x_month_eur || 0);
+    const xTodayUsd = Number(api.x_today_usd || 0);
+    const xTodayPosts = Number(api.x_today_posts || 0);
     const limitEur = Math.max(0.01, Number(api.daily_limit_eur || 1.5));
     $("kpi-api-cost").textContent = `${todayEur.toFixed(2)} € / ${monthEur.toFixed(2)} €`;
     $("kpi-api-sub").textContent = `Tageslimit: ${limitEur.toFixed(2)} € (${((todayEur / limitEur) * 100).toFixed(0)}%)`;
+    const apiBreakdown = $("kpi-api-breakdown");
+    if (apiBreakdown) {
+      apiBreakdown.textContent = `Gemini: ${geminiToday.toFixed(2)} € · X-API: ${xTodayEur.toFixed(2)} € (${xTodayPosts} Posts)`;
+    }
+    const xNewsPill = $("x-api-cost-pill");
+    if (xNewsPill) {
+      xNewsPill.textContent = `X-API Heute: ${xTodayEur.toFixed(2)} € ($${xTodayUsd.toFixed(2)} · ${xTodayPosts} Posts) · Monat: ${xMonthEur.toFixed(2)} €`;
+    }
     const pct = Math.min(100, (todayEur / limitEur) * 100);
     const bar = $("kpi-api-bar");
     bar.style.width = `${pct}%`;

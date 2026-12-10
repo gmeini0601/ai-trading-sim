@@ -22,7 +22,7 @@ from app.settings import configure_logging, load_settings
 from app.trading_engine import TradingEngine, calc_unrealized_pnl
 from app.universe import ASSET_MAP, ASSET_UNIVERSE
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 

@@ -70,6 +70,24 @@ def match_assets_for_headline(title: str, summary: str = "") -> list[str]:
 
 
 X_RECENT_SEARCH_URL = "https://api.x.com/2/tweets/search/recent"
+X_POST_READ_USD = 0.005
+X_USER_READ_USD = 0.010
+
+
+def calculate_x_api_cost(
+    billable_posts: int,
+    billable_users: int,
+    eurusd_rate: float = 1.088,
+) -> tuple[float, float]:
+    fx = eurusd_rate if eurusd_rate and 0.5 < eurusd_rate < 2.5 else 1.088
+    cost_usd = round(
+        max(0, billable_posts) * X_POST_READ_USD + max(0, billable_users) * X_USER_READ_USD,
+        6,
+    )
+    cost_eur = round(cost_usd / fx, 6)
+    return cost_usd, cost_eur
+
+
 X_ACCOUNT_ASSET_MAP: dict[str, tuple[str, ...]] = {
     "elonmusk": ("DOGE/USDT", "BTC/USDT", "TSLA"),
     "saylor": ("BTC/USDT", "MSTR"),
@@ -253,6 +271,79 @@ class NewsAggregator:
         except Exception:
             return True
 
+    def _record_x_api_cost(
+        self,
+        tweets: list[dict[str, Any]],
+        users_map: dict[str, str],
+        since_id_used: str | None,
+        newest_id: str | None,
+        http_status: int,
+    ) -> tuple[float, float]:
+        today_utc = datetime.now(timezone.utc).date().isoformat()
+        raw_billed = self.db.get_state("x_billed_resources_utc", "") or ""
+        seen_posts: set[str] = set()
+        seen_users: set[str] = set()
+        try:
+            parsed = json.loads(raw_billed) if raw_billed else {}
+            if parsed.get("date") == today_utc:
+                seen_posts = set(str(x) for x in parsed.get("post_ids") or [] if x)
+                seen_users = set(str(x).lower() for x in parsed.get("usernames") or [] if x)
+        except Exception:
+            seen_posts, seen_users = set(), set()
+
+        ret_post_ids = {str(tw.get("id", "")).strip() for tw in tweets if tw.get("id")}
+        ret_usernames = {str(u or "").strip().lower() for u in users_map.values() if u}
+
+        new_posts = ret_post_ids - seen_posts
+        new_users = ret_usernames - seen_users
+
+        seen_posts.update(ret_post_ids)
+        seen_users.update(ret_usernames)
+        self.db.set_state(
+            "x_billed_resources_utc",
+            json.dumps(
+                {
+                    "date": today_utc,
+                    "post_ids": sorted(seen_posts)[-2000:],
+                    "usernames": sorted(seen_users),
+                },
+                ensure_ascii=False,
+            ),
+        )
+
+        try:
+            fx = float(self.db.get_state("last_eurusd_rate", "1.088") or 1.088)
+            if not (0.5 < fx < 2.5):
+                fx = 1.088
+        except Exception:
+            fx = 1.088
+
+        billable_posts = len(new_posts)
+        billable_users = len(new_users)
+        cost_usd, cost_eur = calculate_x_api_cost(billable_posts, billable_users, fx)
+
+        self.db.execute(
+            """
+            INSERT INTO x_api_calls (
+                timestamp, posts_returned, billable_posts, users_returned, billable_users,
+                cost_usd, cost_eur, since_id_used, newest_id, http_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                utc_now_iso(),
+                len(ret_post_ids),
+                billable_posts,
+                len(ret_usernames),
+                billable_users,
+                cost_usd,
+                cost_eur,
+                since_id_used,
+                newest_id,
+                http_status,
+            ),
+        )
+        return cost_usd, cost_eur
+
     async def _fetch_x_recent(
         self, client: httpx.AsyncClient, force: bool = False
     ) -> list[dict[str, Any]]:
@@ -265,6 +356,9 @@ class NewsAggregator:
             return []
         if not force and not self._x_poll_due():
             logger.debug("X-Social Fetch übersprungen (Intervall %d Min. noch aktiv)", self.settings.x_poll_interval_minutes)
+            return []
+        if not force and self.db.get_today_api_cost_eur() >= self.settings.daily_api_cost_limit_eur:
+            logger.info("X-Social Fetch pausiert (Tages-API-Kostenlimit erreicht).")
             return []
 
         params: dict[str, Any] = {
@@ -285,12 +379,14 @@ class NewsAggregator:
                 logger.warning("X-Social HTTP 400 mit since_id=%s — setze x_last_since_id zurück.", since_id)
                 self.db.set_state("x_last_since_id", "")
                 params.pop("since_id", None)
+                since_id = None
                 resp = await client.get(X_RECENT_SEARCH_URL, params=params, headers=headers)
 
             self.db.set_state("x_last_poll_at", utc_now_iso())
 
             if resp.status_code != 200:
                 logger.warning("X-Social API HTTP %d", resp.status_code)
+                self._record_x_api_cost([], {}, since_id, None, resp.status_code)
                 return []
 
             payload = resp.json()
@@ -339,7 +435,20 @@ class NewsAggregator:
             if highest_id:
                 self.db.set_x_since_id(highest_id)
 
-            logger.info("X-Social API: %d neue Posts abgerufen (since_id=%s)", len(items), highest_id or since_id or "-")
+            cost_usd, cost_eur = self._record_x_api_cost(
+                tweets=tweets,
+                users_map=users_map,
+                since_id_used=since_id,
+                newest_id=highest_id,
+                http_status=resp.status_code,
+            )
+            logger.info(
+                "X-Social API: %d Posts abgerufen (since_id=%s, Kosten=$%.4f / %.4f €)",
+                len(items),
+                highest_id or since_id or "-",
+                cost_usd,
+                cost_eur,
+            )
             return items
         except Exception as exc:
             logger.debug("X-Social Fetch Fehler: %s", exc)

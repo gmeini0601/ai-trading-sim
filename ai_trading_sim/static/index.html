@@ -6,10 +6,10 @@
   <title>AI Trading Sim v1.2 — KI-Paper-Trading-Dashboard</title>
   <meta name="description" content="Vollautomatische Multi-Asset KI-Paper-Trading-Simulation mit Google Gemini Pro, Trailing-Stop, Makro-Regime, X-Social-Signals, HA-Sensoren und Ingress-Dashboard." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23059669'/%3E%3Cpath d='M6 21l6-6 4 4 10-10' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="static/tailwind.css?v=1.2.0" />
-  <link rel="stylesheet" href="static/styles.css?v=1.2.0" />
-  <script defer src="static/vendor/chart.umd.min.js?v=1.2.0"></script>
-  <script defer src="static/app.js?v=1.2.0"></script>
+  <link rel="stylesheet" href="static/tailwind.css?v=1.2.1" />
+  <link rel="stylesheet" href="static/styles.css?v=1.2.1" />
+  <script defer src="static/vendor/chart.umd.min.js?v=1.2.1"></script>
+  <script defer src="static/app.js?v=1.2.1"></script>
 </head>
 <body class="app-shell min-h-screen text-slate-100 antialiased">
   <div class="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8">
@@ -21,7 +21,7 @@
           <h1 class="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
             AI Trading Sim
           </h1>
-          <span class="meta-chip mono-num text-xs">v1.2.0</span>
+          <span class="meta-chip mono-num text-xs">v1.2.1</span>
           <span id="status-badge" class="status-pill status-neutral">Initialisiere…</span>
           <span id="sim-day-badge" class="meta-chip mono-num">Tag 1 / 30</span>
           <span id="model-badge" class="meta-chip hidden sm:inline-flex">Gemini Pro</span>
@@ -112,6 +112,7 @@
           <div id="kpi-api-bar" class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: 0%"></div>
         </div>
         <div id="kpi-api-sub" class="kpi-sub mono-num mt-1">Tageslimit: 1.50 €</div>
+        <div id="kpi-api-breakdown" class="kpi-sub mono-num">Gemini: 0.00 € · X-API: 0.00 €</div>
       </article>
     </section>
 
@@ -341,9 +342,12 @@
         </div>
 
         <div class="surface-card overflow-hidden">
-          <div class="border-b border-slate-800/80 px-4 py-3.5 sm:px-5">
-            <h2 class="text-base font-semibold text-slate-100">Deduplizierter Finanz-News- &amp; X-Social-Feed</h2>
-            <p class="text-xs text-slate-400">SHA-256 Deduplizierung in SQLite inkl. optionaler [X-SOCIAL]-Echtzeit-Signale</p>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-4 py-3.5 sm:px-5">
+            <div>
+              <h2 class="text-base font-semibold text-slate-100">Deduplizierter Finanz-News- &amp; X-Social-Feed</h2>
+              <p class="text-xs text-slate-400">SHA-256 Deduplizierung in SQLite inkl. optionaler [X-SOCIAL]-Echtzeit-Signale</p>
+            </div>
+            <span id="x-api-cost-pill" class="meta-chip mono-num text-xs">X-API: 0.00 €</span>
           </div>
           <div id="news-list" class="max-h-[440px] divide-y divide-slate-800/70 overflow-y-auto"></div>
         </div>

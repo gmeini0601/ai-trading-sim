@@ -132,6 +132,7 @@ class TradingScheduler:
                 self.news.refresh_news(),
                 return_exceptions=True,
             )
+            self.db.set_state("last_eurusd_rate", f"{self.market_data.last_eurusd_rate:.6f}")
             snaps = self.market_data.latest_snapshots
             spots = {
                 sym: float(s["price_usd"])
@@ -199,6 +200,7 @@ class TradingScheduler:
                     self.market_data.refresh_all_snapshots(),
                     self.news.refresh_news(),
                 )
+                self.db.set_state("last_eurusd_rate", f"{self.market_data.last_eurusd_rate:.6f}")
                 spots = {
                     sym: float(s["price_usd"])
                     for sym, s in snapshots.items()

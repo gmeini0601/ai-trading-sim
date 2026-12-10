@@ -281,13 +281,28 @@ async def test_ha_bridge_publish_and_notify(tmp_path: Path, monkeypatch: pytest.
         {
             "summary": {"total_equity_usd": 10250.0, "total_pnl_usd": 250.0, "total_pnl_pct": 2.5, "daily_pnl_pct": 1.2, "unrealized_pnl_usd": 45.0, "open_positions_count": 2, "circuit_breaker_active": False},
             "kpis": {"win_rate_pct": 66.7, "total_trades": 3, "sharpe_ratio": 1.4, "max_drawdown_pct": 1.1},
-            "api_costs": {"today_eur": 0.12, "month_eur": 0.45, "daily_limit_eur": 1.50, "cap_reached": False},
+            "api_costs": {
+                "today_eur": 0.12,
+                "month_eur": 0.45,
+                "gemini_today_eur": 0.07,
+                "gemini_month_eur": 0.30,
+                "x_today_eur": 0.05,
+                "x_month_eur": 0.15,
+                "x_today_usd": 0.055,
+                "x_month_usd": 0.165,
+                "x_today_posts": 20,
+                "x_month_posts": 60,
+                "x_today_calls": 1,
+                "daily_limit_eur": 1.50,
+                "cap_reached": False,
+            },
             "system": {"simulation_day": 3, "simulation_days": 30},
         },
         {"regime": "RISK_ON", "vix": 14.5, "dxy": 103.2, "fear_greed_value": 64, "fear_greed_label": "Greed"},
     )
-    assert cnt == 9
+    assert cnt == 10
     assert any(u.endswith("/states/sensor.ai_trading_sim_kapital") for u, _ in posted)
+    assert any(u.endswith("/states/sensor.ai_trading_sim_x_api_kosten_heute") for u, _ in posted)
     assert any(u.endswith("/states/binary_sensor.ai_trading_sim_notbremse") for u, _ in posted)
 
     nsent = await bridge.send_notification("Test", "Order eröffnet")
@@ -320,15 +335,17 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.2.0"
+        assert h["version"] == "1.2.1"
 
-        static_resp = client.get("/static/app.js?v=1.2.0")
+        static_resp = client.get("/static/app.js?v=1.2.1")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 
         dash = client.get("/api/dashboard").json()
         assert "macro_regime" in dash
         assert "x_social_enabled" in dash["system"]
+        assert "x_today_eur" in dash["api_costs"]
+        assert "gemini_today_eur" in dash["api_costs"]
 
         ch = client.get("/api/chart/BTC/USDT").json()
         assert ch["asset"] == "BTC/USDT"
@@ -521,17 +538,30 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
     assert "(from:WatcherGuru OR" in params_1["query"] and "-is:retweet -is:reply" in params_1["query"]
     assert db.get_x_since_id() == "1900000000000000250"
 
+    # Poll 1: 5 unique posts ($0.025) + 5 unique users ($0.050) = $0.075 USD
+    costs_1 = db.get_api_costs_breakdown()
+    assert costs_1["x_today_usd"] == pytest.approx(0.075, rel=1e-4)
+    assert costs_1["x_today_posts"] == 5
+    assert costs_1["x_today_calls"] == 1
+
     # Immediate second refresh must respect x_poll_interval_minutes and issue zero X API requests
     inserted_throttled = await agg.refresh_news()
     assert inserted_throttled == 0
     assert len(captured_requests) == 1
 
     # Forced next poll must pass highest since_id and deduplicate identical text via seen_news SHA-256
+    # Poll 2 returns 1 new post ID from already-seen @elonmusk -> bills only $0.005 (0 user reads)
     inserted_2 = await agg.refresh_news(force_x=True)
     assert inserted_2 == 0
     assert len(captured_requests) == 2
     assert captured_requests[1][1]["since_id"] == "1900000000000000250"
     assert db.get_x_since_id() == "1900000000000000300"
+
+    costs_2 = db.get_api_costs_breakdown()
+    assert costs_2["x_today_usd"] == pytest.approx(0.080, rel=1e-4)
+    assert costs_2["x_today_posts"] == 6
+    assert costs_2["x_today_calls"] == 2
+    assert db.get_today_api_cost_eur() == pytest.approx(costs_2["x_today_eur"], rel=1e-4)
 
     # Verify asset mappings & [X-SOCIAL | @username] tagging in DB and Screener shortlist
     unseen_by_asset, _ = agg.get_unseen_news_by_asset(hours=24)
@@ -555,5 +585,16 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
     assert len(sl) == 1
     assert any(line.startswith("[X-SOCIAL | @elonmusk]") and not line.startswith("[[") for line in sl[0]["news"])
     assert any(t.startswith("[X-SOCIAL |") for t in sl[0]["triggers"])
+
+    # Verify x_cost_backfill_v121 migration recalculates X costs from existing seen_news rows
+    db.execute("DELETE FROM x_api_calls")
+    db.execute("DELETE FROM bot_state WHERE key IN ('x_cost_backfill_v121', 'x_billed_resources_utc')")
     db.close()
+    db_reopened = Database(tmp_path / "x_social.db")
+    bf_costs = db_reopened.get_api_costs_breakdown()
+    assert bf_costs["x_month_posts"] == 5
+    # 5 posts ($0.025) + 5 distinct users ($0.050) = $0.075
+    assert bf_costs["x_month_usd"] == pytest.approx(0.075, rel=1e-4)
+    assert db_reopened.get_state("x_cost_backfill_v121") == "done"
+    db_reopened.close()
 

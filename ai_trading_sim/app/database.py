@@ -173,11 +173,26 @@ class Database:
                     evaluated_in_cycle_id INTEGER
                 );
 
+                CREATE TABLE IF NOT EXISTS x_api_calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    posts_returned INTEGER NOT NULL DEFAULT 0,
+                    billable_posts INTEGER NOT NULL DEFAULT 0,
+                    users_returned INTEGER NOT NULL DEFAULT 0,
+                    billable_users INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0.0,
+                    cost_eur REAL NOT NULL DEFAULT 0.0,
+                    since_id_used TEXT,
+                    newest_id TEXT,
+                    http_status INTEGER NOT NULL DEFAULT 200
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_positions_status ON positions(status);
                 CREATE INDEX IF NOT EXISTS idx_trades_closed_at ON trades(closed_at);
                 CREATE INDEX IF NOT EXISTS idx_snapshots_ts ON portfolio_snapshots(timestamp);
                 CREATE INDEX IF NOT EXISTS idx_cycles_ts ON ai_cycles(timestamp);
                 CREATE INDEX IF NOT EXISTS idx_seen_news_eval ON seen_news(evaluated_in_cycle_id, first_seen_at);
+                CREATE INDEX IF NOT EXISTS idx_x_api_calls_ts ON x_api_calls(timestamp);
                 """
             )
 
@@ -242,6 +257,96 @@ class Database:
                         """
                         INSERT INTO bot_state (key, value, updated_at)
                         VALUES ('cost_recalc_v112', 'done', ?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                        """,
+                        (now_iso,),
+                    )
+
+            x_backfill_row = self._conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'x_cost_backfill_v121'"
+            ).fetchone()
+            if x_backfill_row is None:
+                x_rows = self._conn.execute(
+                    """
+                    SELECT source, url, first_seen_at
+                    FROM seen_news
+                    WHERE source LIKE '[X-SOCIAL |%'
+                    ORDER BY first_seen_at ASC
+                    """
+                ).fetchall()
+                by_day: dict[str, list[Any]] = {}
+                for xr in x_rows:
+                    day = str(xr["first_seen_at"] or "")[:10]
+                    if len(day) == 10:
+                        by_day.setdefault(day, []).append(xr)
+
+                today_utc = datetime.now(timezone.utc).date().isoformat()
+                now_iso = utc_now_iso()
+                fx_row = self._conn.execute(
+                    "SELECT value FROM bot_state WHERE key = 'last_eurusd_rate'"
+                ).fetchone()
+                try:
+                    fx = float(fx_row["value"]) if fx_row and fx_row["value"] else 1.088
+                    if not (0.5 < fx < 2.5):
+                        fx = 1.088
+                except Exception:
+                    fx = 1.088
+
+                with self.transaction() as conn:
+                    for day, items_day in sorted(by_day.items()):
+                        existing_cnt = conn.execute(
+                            "SELECT COUNT(*) AS c FROM x_api_calls WHERE substr(timestamp, 1, 10) = ?",
+                            (day,),
+                        ).fetchone()
+                        if existing_cnt and int(existing_cnt["c"]) > 0:
+                            continue
+                        post_ids: set[str] = set()
+                        usernames: set[str] = set()
+                        for r in items_day:
+                            src = str(r["source"] or "").strip()
+                            uname = src.replace("[X-SOCIAL | @", "").rstrip("]").strip().lower()
+                            if uname:
+                                usernames.add(uname)
+                            url = str(r["url"] or "").strip()
+                            tid = url.rsplit("/", 1)[-1] if "/status/" in url else ""
+                            if tid.isdigit():
+                                post_ids.add(tid)
+                        posts_n = len(items_day)
+                        users_n = len(usernames)
+                        c_usd = round(posts_n * 0.005 + users_n * 0.010, 6)
+                        c_eur = round(c_usd / fx, 6)
+                        ts_day = str(items_day[-1]["first_seen_at"] or now_iso)
+                        conn.execute(
+                            """
+                            INSERT INTO x_api_calls (
+                                timestamp, posts_returned, billable_posts, users_returned, billable_users,
+                                cost_usd, cost_eur, since_id_used, newest_id, http_status
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 200)
+                            """,
+                            (ts_day, posts_n, posts_n, users_n, users_n, c_usd, c_eur),
+                        )
+                        if day == today_utc:
+                            billed_payload = json.dumps(
+                                {
+                                    "date": today_utc,
+                                    "post_ids": sorted(post_ids),
+                                    "usernames": sorted(usernames),
+                                },
+                                ensure_ascii=False,
+                            )
+                            conn.execute(
+                                """
+                                INSERT INTO bot_state (key, value, updated_at)
+                                VALUES ('x_billed_resources_utc', ?, ?)
+                                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                                """,
+                                (billed_payload, now_iso),
+                            )
+
+                    conn.execute(
+                        """
+                        INSERT INTO bot_state (key, value, updated_at)
+                        VALUES ('x_cost_backfill_v121', 'done', ?)
                         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
                         """,
                         (now_iso,),
@@ -353,29 +458,76 @@ class Database:
     def get_all_trades(self) -> list[dict[str, Any]]:
         return self.query_all("SELECT * FROM trades ORDER BY closed_at DESC")
 
-    def get_today_api_cost_eur(self) -> float:
+    def get_api_costs_breakdown(self) -> dict[str, Any]:
         today_utc = datetime.now(timezone.utc).date().isoformat()
-        cycle_row = self.query_one(
+        month_prefix = datetime.now(timezone.utc).strftime("%Y-%m")
+
+        g_day_cyc = self.query_one(
             "SELECT COALESCE(SUM(cost_eur), 0.0) AS s FROM ai_cycles WHERE substr(timestamp, 1, 10) = ?",
             (today_utc,),
         )
-        review_row = self.query_one(
+        g_day_rev = self.query_one(
             "SELECT COALESCE(SUM(cost_eur), 0.0) AS s FROM daily_reviews WHERE substr(timestamp, 1, 10) = ?",
             (today_utc,),
         )
-        return float((cycle_row or {}).get("s", 0.0)) + float((review_row or {}).get("s", 0.0))
-
-    def get_month_api_cost_eur(self) -> float:
-        month_prefix = datetime.now(timezone.utc).strftime("%Y-%m")
-        cycle_row = self.query_one(
+        g_mon_cyc = self.query_one(
             "SELECT COALESCE(SUM(cost_eur), 0.0) AS s FROM ai_cycles WHERE substr(timestamp, 1, 7) = ?",
             (month_prefix,),
         )
-        review_row = self.query_one(
+        g_mon_rev = self.query_one(
             "SELECT COALESCE(SUM(cost_eur), 0.0) AS s FROM daily_reviews WHERE substr(timestamp, 1, 7) = ?",
             (month_prefix,),
         )
-        return float((cycle_row or {}).get("s", 0.0)) + float((review_row or {}).get("s", 0.0))
+
+        x_day = self.query_one(
+            """
+            SELECT COALESCE(SUM(cost_eur), 0.0) AS eur,
+                   COALESCE(SUM(cost_usd), 0.0) AS usd,
+                   COALESCE(SUM(posts_returned), 0) AS posts,
+                   COUNT(*) AS calls
+            FROM x_api_calls WHERE substr(timestamp, 1, 10) = ?
+            """,
+            (today_utc,),
+        )
+        x_mon = self.query_one(
+            """
+            SELECT COALESCE(SUM(cost_eur), 0.0) AS eur,
+                   COALESCE(SUM(cost_usd), 0.0) AS usd,
+                   COALESCE(SUM(posts_returned), 0) AS posts
+            FROM x_api_calls WHERE substr(timestamp, 1, 7) = ?
+            """,
+            (month_prefix,),
+        )
+
+        gemini_today_eur = float((g_day_cyc or {}).get("s", 0.0)) + float((g_day_rev or {}).get("s", 0.0))
+        gemini_month_eur = float((g_mon_cyc or {}).get("s", 0.0)) + float((g_mon_rev or {}).get("s", 0.0))
+        x_today_eur = float((x_day or {}).get("eur", 0.0))
+        x_month_eur = float((x_mon or {}).get("eur", 0.0))
+        x_today_usd = float((x_day or {}).get("usd", 0.0))
+        x_month_usd = float((x_mon or {}).get("usd", 0.0))
+        x_today_posts = int((x_day or {}).get("posts", 0))
+        x_month_posts = int((x_mon or {}).get("posts", 0))
+        x_today_calls = int((x_day or {}).get("calls", 0))
+
+        return {
+            "gemini_today_eur": gemini_today_eur,
+            "gemini_month_eur": gemini_month_eur,
+            "x_today_eur": x_today_eur,
+            "x_month_eur": x_month_eur,
+            "x_today_usd": x_today_usd,
+            "x_month_usd": x_month_usd,
+            "x_today_posts": x_today_posts,
+            "x_month_posts": x_month_posts,
+            "x_today_calls": x_today_calls,
+            "total_today_eur": gemini_today_eur + x_today_eur,
+            "total_month_eur": gemini_month_eur + x_month_eur,
+        }
+
+    def get_today_api_cost_eur(self) -> float:
+        return float(self.get_api_costs_breakdown()["total_today_eur"])
+
+    def get_month_api_cost_eur(self) -> float:
+        return float(self.get_api_costs_breakdown()["total_month_eur"])
 
     def get_latest_lessons(self, limit: int = 2) -> list[dict[str, Any]]:
         rows = self.query_all(

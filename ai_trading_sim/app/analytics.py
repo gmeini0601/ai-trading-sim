@@ -114,8 +114,9 @@ class AnalyticsService:
         max_drawdown_pct = compute_max_drawdown_pct(equity_series)
         sharpe_ratio = compute_sharpe_ratio(equity_series, trades)
 
-        api_cost_today = round(self.db.get_today_api_cost_eur(), 4)
-        api_cost_month = round(self.db.get_month_api_cost_eur(), 4)
+        cost_breakdown = self.db.get_api_costs_breakdown()
+        api_cost_today = round(float(cost_breakdown["total_today_eur"]), 4)
+        api_cost_month = round(float(cost_breakdown["total_month_eur"]), 4)
 
         started_str = self.db.get_state("simulation_started_at")
         sim_day = 1
@@ -190,6 +191,15 @@ class AnalyticsService:
             "api_costs": {
                 "today_eur": api_cost_today,
                 "month_eur": api_cost_month,
+                "gemini_today_eur": round(float(cost_breakdown["gemini_today_eur"]), 4),
+                "gemini_month_eur": round(float(cost_breakdown["gemini_month_eur"]), 4),
+                "x_today_eur": round(float(cost_breakdown["x_today_eur"]), 4),
+                "x_month_eur": round(float(cost_breakdown["x_month_eur"]), 4),
+                "x_today_usd": round(float(cost_breakdown["x_today_usd"]), 4),
+                "x_month_usd": round(float(cost_breakdown["x_month_usd"]), 4),
+                "x_today_posts": int(cost_breakdown["x_today_posts"]),
+                "x_month_posts": int(cost_breakdown["x_month_posts"]),
+                "x_today_calls": int(cost_breakdown["x_today_calls"]),
                 "daily_limit_eur": round(self.settings.daily_api_cost_limit_eur, 2),
                 "cap_reached": api_cost_today >= self.settings.daily_api_cost_limit_eur,
             },

@@ -4,7 +4,7 @@ configuration:
     description: "API-Key aus Google AI Studio. Wird niemals im Code gespeichert."
   gemini_model:
     name: "Gemini Modell-ID"
-    description: "Z. B. gemini-3.1-pro-preview oder gemini-2.5-pro."
+    description: "Z. B. gemini-3.8-flash (Standard) oder ein anderes aktives Gemini-Modell."
   thinking_level:
     name: "Thinking-Tiefe"
     description: "Denktiefe für den Chef-Trader (LOW, MEDIUM oder HIGH)."

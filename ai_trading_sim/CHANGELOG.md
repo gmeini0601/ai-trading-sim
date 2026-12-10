@@ -2,6 +2,11 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim** werden in dieser Datei dokumentiert.
 
+## [1.3.3] - 2026-12-10
+
+### Behoben & Geändert
+- **Gemini-Modell-Standard & schneller 404-Fallback (`ai_trader.py`, `settings.py`, `config.yaml`):** Setzt `gemini_model` standardmäßig auf `gemini-3.8-flash`, ersetzt veraltete Fallbacks durch `["gemini-3.8-flash", "gemini-2.5-flash"]` und wechselt bei HTTP `404` / `NOT_FOUND` sofort auf das nächste Fallback-Modell.
+
 ## [1.3.2] - 2026-12-10
 
 ### Geändert

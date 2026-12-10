@@ -2,6 +2,11 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim - Coinbase Spot** werden hier dokumentiert.
 
+## [1.3.3] - 2026-12-10
+
+### Behoben
+- **Aktives Standardmodell (`gemini-3.8-flash`):** Ersetzt das veraltete Standard- & Fallback-Set (`gemini-3.1-pro-preview` / `gemini-2.5-pro` / `gemini-pro-latest`, `404 NOT_FOUND`) durch `gemini-3.8-flash` (Fallback `gemini-2.5-flash`) inkl. sofortigem Modellwechsel bei `404`, sodass auch frische Coinbase-Spot-Installationen direkt fehlerfrei traden.
+
 ## [1.3.2] - 2026-12-10
 
 ### Geändert & Behoben

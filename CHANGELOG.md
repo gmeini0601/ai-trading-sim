@@ -2,6 +2,9 @@
 
 Alle wesentlichen Änderungen an den Home Assistant Add-ons **AI Trading Sim** (`ai_trading_sim/`) und **AI Trading Sim - Coinbase Spot** (`ai_trading_sim_coinbase/`) werden hier dokumentiert.
 
+## [1.3.3] - 2026-12-10
+- **Aktiver Gemini-Modell-Standard & Fallback (`gemini-3.8-flash`):** Stellt den Standard in `config.yaml`, `settings.py`, `.env.example` und der Fallback-Kette in `ai_trader.py` auf `gemini-3.8-flash` (mit Sekundär-Fallback `gemini-2.5-flash`) um und bricht bei `404`/`NOT_FOUND` sofort zum nächsten Modell durch, sodass veraltete Modell-IDs (`gemini-3.1-pro-preview`, `gemini-2.5-pro`, `gemini-pro-latest`) keine Zyklen mehr blockieren.
+
 ## [1.3.2] - 2026-12-10
 - **Aktives Trading auch bei `Extreme Fear` / `RISK_OFF` (`risk_off_skip_empty: false`):** Deaktiviert den automatischen KI-Sparmodus im Standard (`risk_off_skip_empty` ist jetzt opt-in in `config.yaml`, Standard `false`), damit die 30-Tage-Coinbase-Spot-Simulation auch in anhaltenden `Extreme Fear`-Phasen (`Fear & Greed <= 15`) regulär analysiert und handelt.
 - **Manuelle Zyklen überspringen nie mehr:** Selbst bei explizit aktiviertem KI-Sparmodus löst der Button *„Manueller Zyklus jetzt starten“* (`MANUAL`) ab sofort immer eine vollständige KI-Analyse aus (nur geplante Zyklen nutzen das opt-in Cash-Gate).

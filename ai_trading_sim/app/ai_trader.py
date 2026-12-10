@@ -168,7 +168,7 @@ class AITrader:
         return self._client
 
     def _model_candidates(self) -> list[str]:
-        candidates = [self.settings.gemini_model, "gemini-2.5-pro", "gemini-pro-latest"]
+        candidates = [self.settings.gemini_model, "gemini-3.8-flash", "gemini-2.5-flash"]
         seen: list[str] = []
         for m in candidates:
             m_clean = (m or "").strip()
@@ -227,6 +227,9 @@ class AITrader:
                 except Exception as exc:
                     last_err = exc
                     logger.warning("Gemini Call (%s) fehlgeschlagen: %s", model_id, exc)
+                    err_text = str(exc)
+                    if "404" in err_text or "NOT_FOUND" in err_text:
+                        break
 
         raise RuntimeError(f"Alle Gemini-Modelle fehlgeschlagen: {last_err}")
 

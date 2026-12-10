@@ -39,6 +39,7 @@ def test_coinbase_profile_and_universe_defaults(tmp_path: Path, monkeypatch: pyt
 
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     s = load_settings()
+    assert s.gemini_model == "gemini-3.8-flash"
     assert s.trading_profile == "coinbase_spot"
     assert s.spot_long_only is True
     assert s.initial_capital_usd == 1000.0
@@ -264,10 +265,10 @@ def test_coinbase_fastapi_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.3.2"
+        assert h["version"] == "1.3.3"
         assert h["trading_profile"] == "coinbase_spot"
 
-        static_resp = client.get("/static/app.js?v=1.3.2")
+        static_resp = client.get("/static/app.js?v=1.3.3")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 

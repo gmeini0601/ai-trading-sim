@@ -234,7 +234,7 @@ def load_settings() -> Settings:
     return Settings(
         gemini_api_key=str(_pick(options, "gemini_api_key", "GEMINI_API_KEY", "", str)).strip(),
         gemini_model=str(
-            _pick(options, "gemini_model", "GEMINI_MODEL", "gemini-3.1-pro-preview", str)
+            _pick(options, "gemini_model", "GEMINI_MODEL", "gemini-3.8-flash", str)
         ).strip(),
         thinking_level=thinking_level,
         daily_api_cost_limit_eur=max(

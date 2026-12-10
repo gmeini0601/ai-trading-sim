@@ -4,7 +4,7 @@ configuration:
     description: "API key from Google AI Studio. Never hardcoded."
   gemini_model:
     name: "Gemini Model ID"
-    description: "E.g. gemini-3.1-pro-preview or gemini-2.5-pro."
+    description: "E.g. gemini-3.8-flash (default) or another active Gemini model."
   thinking_level:
     name: "Thinking Level"
     description: "Reasoning depth for the Spot Chief Trader (default: MEDIUM)."

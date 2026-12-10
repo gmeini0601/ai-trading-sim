@@ -1,5 +1,5 @@
 name: "AI Trading Sim"
-version: "1.3.2"
+version: "1.3.3"
 slug: "ai_trading_sim"
 description: "Vollautomatische KI-Paper-Trading-Simulation mit Google Gemini API, Marktdaten-Analyse (ccxt/yfinance/pandas-ta), Trailing-Stop, X-Cache, HA-Sensoren und Ingress-Dashboard."
 arch:
@@ -25,7 +25,7 @@ watchdog: "http://[HOST]:8099/api/health"
 backup: hot
 options:
   gemini_api_key: ""
-  gemini_model: "gemini-3.1-pro-preview"
+  gemini_model: "gemini-3.8-flash"
   thinking_level: "HIGH"
   daily_api_cost_limit_eur: 1.50
   initial_capital_usd: 10000.0

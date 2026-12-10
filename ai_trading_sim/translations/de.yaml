@@ -38,6 +38,21 @@ configuration:
   simulation_days:
     name: "Simulationsdauer (Tage)"
     description: "Zielhorizont der Paper-Trading-Simulation (Standard: 30 Tage)."
+  ha_notifications_enabled:
+    name: "HA Push-Benachrichtigungen aktivieren"
+    description: "Sendet Alerts bei Order-Eröffnung, SL/TP/Trailing-Close und 23:55-Review."
+  ha_notify_service:
+    name: "HA Notify-Dienst (kommagetrennt möglich)"
+    description: "Dienstname unter notify.* (z. B. notify oder mobile_app_s24_ralf,mobile_app_handy_simon)."
+  trailing_stop_enabled:
+    name: "Automatischer Break-Even & ATR Trailing-Stop"
+    description: "Zieht den Stop-Loss im Gewinn automatisch auf Break-Even (+1,5x ATR) bzw. Trailing (+2,2x ATR) nach."
+  max_same_class_positions:
+    name: "Klumpenrisiko-Limit pro Klasse & Richtung"
+    description: "Maximale gleichgerichtete (Long/Short) Positionen je Asset-Klasse (Standard: 2)."
+  earnings_blackout_hours:
+    name: "Earnings-Schutz (Stunden vor Quartalszahlen)"
+    description: "Sperrt neue Aktien-Positionen kurz vor Quartalszahlen (0 = deaktiviert, Standard: 48h)."
   log_level:
     name: "Log-Level"
     description: "Detailgrad der Systemprotokolle."

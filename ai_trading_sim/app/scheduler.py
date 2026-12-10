@@ -15,6 +15,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app.ai_trader import AITrader
 from app.analytics import AnalyticsService
 from app.database import Database, utc_now_iso
+from app.ha_integration import HomeAssistantBridge
 from app.market_data import MarketDataService
 from app.news import NewsAggregator
 from app.screener import build_shortlist
@@ -25,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 class TradingScheduler:
-    """Orchestrates the 60s SL/TP monitor, 20m AI cycle, hourly snapshots, and 23:55 daily review."""
+    """Orchestrates 60s SL/TP/Trailing monitor, 20m AI cycle, hourly snapshots, 23:55 review, and HA sync."""
 
     def __init__(
         self,
@@ -36,6 +37,7 @@ class TradingScheduler:
         engine: TradingEngine,
         ai_trader: AITrader,
         analytics: AnalyticsService,
+        ha_bridge: HomeAssistantBridge | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -44,6 +46,7 @@ class TradingScheduler:
         self.engine = engine
         self.ai_trader = ai_trader
         self.analytics = analytics
+        self.ha_bridge = ha_bridge or HomeAssistantBridge(settings)
 
         self._scheduler = AsyncIOScheduler(timezone=ZoneInfo("UTC"))
         self._cycle_lock = asyncio.Lock()
@@ -54,6 +57,19 @@ class TradingScheduler:
     @property
     def is_cycle_running(self) -> bool:
         return self._cycle_running
+
+    async def sync_ha_sensors(self, spot_prices: dict[str, float] | None = None) -> None:
+        if not self.ha_bridge.is_available:
+            return
+        spots = spot_prices
+        if spots is None:
+            spots = {
+                sym: float(s["price_usd"])
+                for sym, s in self.market_data.latest_snapshots.items()
+                if s.get("price_usd")
+            }
+        payload = self.analytics.get_dashboard_payload(spots)
+        await self.ha_bridge.publish_sensors(payload, self.market_data.macro_regime)
 
     async def start(self) -> None:
         try:
@@ -125,10 +141,25 @@ class TradingScheduler:
             cnt_row = self.db.query_one("SELECT COUNT(*) AS c FROM portfolio_snapshots")
             if (cnt_row or {}).get("c", 0) == 0:
                 await self.engine.record_portfolio_snapshot(spots)
+            await self.sync_ha_sensors(spots)
         except asyncio.CancelledError:
             pass
         except Exception as exc:
             logger.warning("Initiales Warmup unvollständig: %s", exc)
+
+    async def _notify_closed_events(self, events: list[dict[str, Any]]) -> None:
+        for ev in events:
+            if ev.get("action") != "CLOSE":
+                continue
+            pnl = float(ev.get("net_pnl_usd", 0.0))
+            sign = "+" if pnl >= 0 else ""
+            await self.ha_bridge.send_notification(
+                title=f"AI Trading Sim: {ev.get('close_reason')} ({ev.get('asset')})",
+                message=(
+                    f"{ev.get('side')} {ev.get('asset')} geschlossen @ ${ev.get('exit_price')} | "
+                    f"Netto-PnL: {sign}${pnl:.2f} ({ev.get('return_on_margin_pct', 0.0):+.2f}%)"
+                ),
+            )
 
     async def run_monitor_step(self) -> list[dict[str, Any]]:
         async with self._monitor_lock:
@@ -137,13 +168,19 @@ class TradingScheduler:
             spots = await self.market_data.fetch_spot_prices(symbols)
             if not spots:
                 return []
-            return await self.engine.monitor_positions(spots)
+            closed = await self.engine.monitor_positions(spots)
+            if closed:
+                await self._notify_closed_events(closed)
+            await self.sync_ha_sensors(spots)
+            return closed
 
     async def run_hourly_snapshot(self) -> dict[str, Any]:
         open_positions = self.db.get_open_positions()
         symbols = [p["asset"] for p in open_positions] + ["SPY", "BTC/USDT"]
         spots = await self.market_data.fetch_spot_prices(symbols)
-        return await self.engine.record_portfolio_snapshot(spots)
+        res = await self.engine.record_portfolio_snapshot(spots)
+        await self.sync_ha_sensors(spots)
+        return res
 
     async def run_trading_cycle(self, trigger_source: str = "SCHEDULED") -> dict[str, Any]:
         if trigger_source == "SCHEDULED" and self.engine.is_paused():
@@ -158,7 +195,6 @@ class TradingScheduler:
             started_ms = time.monotonic()
             now_iso = utc_now_iso()
             try:
-                # 1. Marktdaten & News parallel laden
                 snapshots, _ = await asyncio.gather(
                     self.market_data.refresh_all_snapshots(),
                     self.news.refresh_news(),
@@ -169,8 +205,10 @@ class TradingScheduler:
                     if s.get("price_usd")
                 }
 
-                # 2. Offene Positionen aktualisieren & auf SL/TP prüfen
-                await self.engine.monitor_positions(spots)
+                closed_on_tick = await self.engine.monitor_positions(spots)
+                if closed_on_tick:
+                    await self._notify_closed_events(closed_on_tick)
+
                 open_positions = self.db.get_open_positions()
                 for pos in open_positions:
                     px = spots.get(pos["asset"]) or float(pos["current_price"])
@@ -183,7 +221,6 @@ class TradingScheduler:
                 summary = self.engine.get_portfolio_summary(spots)
                 unseen_by_asset, unseen_hashes = self.news.get_unseen_news_by_asset(hours=24)
 
-                # 3. Python-Vorfilter (0 € Kosten)
                 shortlist = build_shortlist(
                     snapshots=snapshots,
                     open_positions=open_positions,
@@ -192,7 +229,6 @@ class TradingScheduler:
                     trigger_source=trigger_source,
                 )
 
-                # Guard: Keine offenen Positionen und keine Shortlist-Treffer
                 if not shortlist:
                     duration_ms = int((time.monotonic() - started_ms) * 1000)
                     cycle_id = self._insert_cycle_record(
@@ -209,9 +245,9 @@ class TradingScheduler:
                         error_message="Keine Shortlist-Signale bei aktuell geöffneten Märkten.",
                     )
                     self.news.mark_news_evaluated(unseen_hashes, cycle_id)
+                    await self.sync_ha_sensors(spots)
                     return {"id": cycle_id, "status": "NO_SIGNALS"}
 
-                # Guard: Gemini API Key fehlt
                 if not self.settings.gemini_api_key:
                     duration_ms = int((time.monotonic() - started_ms) * 1000)
                     cycle_id = self._insert_cycle_record(
@@ -227,9 +263,9 @@ class TradingScheduler:
                         duration_ms=duration_ms,
                         error_message="Kein Gemini API-Key konfiguriert (HA-Optionen oder .env prüfen).",
                     )
+                    await self.sync_ha_sensors(spots)
                     return {"id": cycle_id, "status": "NO_API_KEY"}
 
-                # Guard: Tages-API-Kostenlimit
                 today_cost = self.db.get_today_api_cost_eur()
                 if today_cost >= self.settings.daily_api_cost_limit_eur:
                     duration_ms = int((time.monotonic() - started_ms) * 1000)
@@ -249,9 +285,9 @@ class TradingScheduler:
                             f"{self.settings.daily_api_cost_limit_eur:.2f} €)."
                         ),
                     )
+                    await self.sync_ha_sensors(spots)
                     return {"id": cycle_id, "status": "COST_CAP_PAUSED"}
 
-                # 4. Chef-Trader (Gemini Pro mit Thinking)
                 lessons = self.db.get_latest_lessons(limit=2)
                 ai_result = await self.ai_trader.run_trading_cycle(
                     portfolio_summary=summary,
@@ -259,13 +295,13 @@ class TradingScheduler:
                     shortlist=shortlist,
                     recent_lessons=lessons,
                     eurusd_rate=self.market_data.last_eurusd_rate,
+                    macro_regime=self.market_data.macro_regime,
                 )
 
                 decisions = ai_result["decisions"]
                 usage = ai_result["usage"]
                 model_used = ai_result["model_used"]
 
-                # Insert placeholder cycle first to get cycle_id for positions/news linkage
                 cycle_id = self._insert_cycle_record(
                     timestamp=now_iso,
                     trigger_source=trigger_source,
@@ -280,7 +316,6 @@ class TradingScheduler:
                     error_message=None,
                 )
 
-                # 5. Harte Risikoregeln & Order-Ausführung
                 executed, rejected = await self.engine.process_ai_decisions(
                     decisions=decisions,
                     snapshots=snapshots,
@@ -305,6 +340,21 @@ class TradingScheduler:
                         cycle_id,
                     ),
                 )
+
+                for ex in executed:
+                    act = ex.get("action")
+                    if act in ("BUY_LONG", "SELL_SHORT"):
+                        await self.ha_bridge.send_notification(
+                            title=f"AI Trade eröffnet: {ex.get('side')} {ex.get('asset')}",
+                            message=(
+                                f"Margin ${ex.get('margin_usd')} · {ex.get('leverage')}x @ ${ex.get('entry_price')} | "
+                                f"SL ${ex.get('stop_loss')} · TP ${ex.get('take_profit')} — {ex.get('reasoning', '')}"
+                            ),
+                        )
+                    elif act == "CLOSE":
+                        await self._notify_closed_events([ex])
+
+                await self.sync_ha_sensors(spots)
                 logger.info(
                     "KI-Zyklus #%d (%s) beendet: %d Entscheidungen, %d ausgeführt, %d abgelehnt, Kosten=%.4f €",
                     cycle_id,
@@ -356,7 +406,6 @@ class TradingScheduler:
         duration_ms: int,
         error_message: str | None,
     ) -> int:
-        # Compact shortlist summary for DB storage
         short_meta = [
             {
                 "asset": s["asset"],
@@ -395,7 +444,6 @@ class TradingScheduler:
         )
 
     async def run_daily_review(self) -> dict[str, Any]:
-        """Stage 3: 23:55 daily Gemini Pro review storing 3-5 Lessons Learned in SQLite."""
         try:
             tz = ZoneInfo(self.settings.review_timezone)
         except Exception:
@@ -464,6 +512,11 @@ class TradingScheduler:
                     float(usage.get("cost_eur", 0.0)),
                 ),
             )
+            await self.ha_bridge.send_notification(
+                title=f"AI Trading Tages-Review ({review_date}) — {payload['rating_score']}/10",
+                message=f"Tages-PnL: ${daily_net_pnl:+.2f} | {payload['summary']}",
+            )
+            await self.sync_ha_sensors()
             logger.info("Tages-Review für %s gespeichert (Score %d/10)", review_date, payload["rating_score"])
             return {"status": "COMPLETED", "review_date": review_date, "review": payload}
         except Exception as exc:

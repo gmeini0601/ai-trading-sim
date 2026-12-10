@@ -25,6 +25,11 @@ class Settings:
     cryptopanic_api_key: str
     review_timezone: str
     simulation_days: int
+    ha_notifications_enabled: bool
+    ha_notify_service: str
+    trailing_stop_enabled: bool
+    max_same_class_positions: int
+    earnings_blackout_hours: int
     log_level: str
     data_dir: Path
     options_source: str
@@ -79,6 +84,18 @@ def _pick(
         except Exception:
             pass
     return cast(default)
+
+
+def _pick_bool(options: dict[str, Any], opt_key: str, env_key: str, default: bool) -> bool:
+    val = options.get(opt_key)
+    if val is not None and str(val).strip() != "":
+        if isinstance(val, bool):
+            return val
+        return str(val).strip().lower() in {"1", "true", "yes", "on"}
+    env_val = os.environ.get(env_key)
+    if env_val is not None and env_val.strip() != "":
+        return env_val.strip().lower() in {"1", "true", "yes", "on"}
+    return default
 
 
 def load_settings() -> Settings:
@@ -149,6 +166,24 @@ def load_settings() -> Settings:
             _pick(options, "review_timezone", "REVIEW_TIMEZONE", "Europe/Berlin", str)
         ).strip(),
         simulation_days=max(1, _pick(options, "simulation_days", "SIMULATION_DAYS", 30, int)),
+        ha_notifications_enabled=_pick_bool(
+            options, "ha_notifications_enabled", "HA_NOTIFICATIONS_ENABLED", True
+        ),
+        ha_notify_service=str(
+            _pick(options, "ha_notify_service", "HA_NOTIFY_SERVICE", "notify", str)
+        ).strip()
+        or "notify",
+        trailing_stop_enabled=_pick_bool(
+            options, "trailing_stop_enabled", "TRAILING_STOP_ENABLED", True
+        ),
+        max_same_class_positions=max(
+            1,
+            min(5, _pick(options, "max_same_class_positions", "MAX_SAME_CLASS_POSITIONS", 2, int)),
+        ),
+        earnings_blackout_hours=max(
+            0,
+            min(168, _pick(options, "earnings_blackout_hours", "EARNINGS_BLACKOUT_HOURS", 48, int)),
+        ),
         log_level=log_level,
         data_dir=data_dir,
         options_source=source,
@@ -163,6 +198,5 @@ def configure_logging(level_name: str) -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
         force=True,
     )
-    # Keep noisy HTTP/CCXT/yfinance debug logs readable
     for noisy in ("httpx", "httpcore", "urllib3", "ccxt", "yfinance", "peewee"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

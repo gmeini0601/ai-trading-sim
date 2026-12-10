@@ -15,7 +15,7 @@ def build_shortlist(
     """
     Stage 1 Python Pre-Filter (0 EUR cost):
     Always includes all open positions plus top open-market candidates triggered by
-    unseen news, Volume Ratio > 1.5, RSI < 32 / > 68, or strong 1h move.
+    unseen news, Volume Ratio > 1.5, RSI < 32 / > 68, strong 1h move, MACD Cross, or Bollinger Squeeze.
     """
     open_symbols = {pos["asset"] for pos in open_positions}
     shortlist: list[dict[str, Any]] = []
@@ -36,6 +36,8 @@ def build_shortlist(
             "price_usd": snap.get("price_usd"),
             "max_leverage": snap.get("max_leverage"),
             "market_open": snap.get("market_open"),
+            "earnings_blackout": bool(snap.get("earnings_blackout", False)),
+            "next_earnings_at": snap.get("next_earnings_at"),
             "is_open_position": is_open,
             "triggers": triggers,
             "score": round(score, 2),
@@ -58,6 +60,10 @@ def build_shortlist(
         if not is_open and not market_open:
             continue
 
+        # Skip new candidate entries during earnings blackout (keep open positions monitored)
+        if not is_open and snap.get("earnings_blackout"):
+            continue
+
         tfs = snap.get("timeframes", {})
         tf_15m = tfs.get("15m") or {}
         tf_1h = tfs.get("1h") or {}
@@ -76,7 +82,11 @@ def build_shortlist(
 
         vol_1h = tf_1h.get("volume_ratio")
         vol_15m = tf_15m.get("volume_ratio")
-        max_vol = max(v for v in (vol_1h, vol_15m) if v is not None) if (vol_1h is not None or vol_15m is not None) else 0.0
+        max_vol = (
+            max(v for v in (vol_1h, vol_15m) if v is not None)
+            if (vol_1h is not None or vol_15m is not None)
+            else 0.0
+        )
         if max_vol > 1.5:
             triggers.append(f"VOL_RATIO({max_vol:.2f})")
             score += 2.5 + min(max_vol - 1.5, 3.0) * 0.5
@@ -97,6 +107,17 @@ def build_shortlist(
             triggers.append(f"MOVE_1H({snap.get('change_1h_pct'):+.2f}%)")
             score += 2.0 + min(chg_1h - move_threshold, 5.0) * 0.4
 
+        if tf_1h.get("bb_squeeze") or tf_15m.get("bb_squeeze"):
+            triggers.append("BB_SQUEEZE")
+            score += 1.8
+
+        macd_cross_1h = tf_1h.get("macd_cross")
+        macd_cross_15m = tf_15m.get("macd_cross")
+        if macd_cross_1h or macd_cross_15m:
+            cross_dir = macd_cross_1h or macd_cross_15m
+            triggers.append(f"MACD_{cross_dir}")
+            score += 1.5
+
         if is_open:
             shortlist.append(_pack_item(sym, snap, triggers, score, True))
         elif triggers:
@@ -106,12 +127,16 @@ def build_shortlist(
     slots_left = max(0, max_assets - len(shortlist))
     shortlist.extend(item for _, item in candidates[:slots_left])
 
-    # Ensure manual triggers always have meaningful candidates when markets are calm
     if trigger_source == "MANUAL" and len(shortlist) < min(4, max_assets):
         included = {x["asset"] for x in shortlist}
         movers: list[tuple[float, str, dict[str, Any]]] = []
         for sym, snap in snapshots.items():
-            if sym in included or not snap.get("market_open") or not snap.get("price_usd"):
+            if (
+                sym in included
+                or not snap.get("market_open")
+                or not snap.get("price_usd")
+                or snap.get("earnings_blackout")
+            ):
                 continue
             movers.append((abs(float(snap.get("change_1h_pct") or 0.0)), sym, snap))
         movers.sort(key=lambda t: t[0], reverse=True)

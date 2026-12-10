@@ -9,16 +9,18 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from app.ai_trader import AITrader
 from app.analytics import AnalyticsService
 from app.database import Database
+from app.ha_integration import HomeAssistantBridge
 from app.market_data import MarketDataService
 from app.news import NewsAggregator
 from app.scheduler import TradingScheduler
 from app.settings import configure_logging, load_settings
 from app.trading_engine import TradingEngine, calc_unrealized_pnl
-from app.universe import ASSET_UNIVERSE
+from app.universe import ASSET_MAP, ASSET_UNIVERSE
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -30,9 +32,16 @@ logger = logging.getLogger("ai_trading_sim")
 db = Database(settings.data_dir / "trading_sim.db")
 market_data = MarketDataService(settings)
 news_aggregator = NewsAggregator(db, settings)
-trading_engine = TradingEngine(db, initial_capital_usd=settings.initial_capital_usd)
+trading_engine = TradingEngine(
+    db,
+    initial_capital_usd=settings.initial_capital_usd,
+    trailing_stop_enabled=settings.trailing_stop_enabled,
+    max_same_class_positions=settings.max_same_class_positions,
+    earnings_blackout_hours=settings.earnings_blackout_hours,
+)
 ai_trader = AITrader(settings)
 analytics = AnalyticsService(db, trading_engine, settings)
+ha_bridge = HomeAssistantBridge(settings)
 scheduler = TradingScheduler(
     settings=settings,
     db=db,
@@ -41,13 +50,19 @@ scheduler = TradingScheduler(
     engine=trading_engine,
     ai_trader=ai_trader,
     analytics=analytics,
+    ha_bridge=ha_bridge,
 )
+
+
+class UpdateSlTpRequest(BaseModel):
+    stop_loss: float = Field(gt=0)
+    take_profit: float = Field(gt=0)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logger.info(
-        "AI Trading Sim startet (Datenverzeichnis=%s, Optionen=%s)",
+        "AI Trading Sim v1.1.0 startet (Datenverzeichnis=%s, Optionen=%s)",
         settings.data_dir,
         settings.options_source,
     )
@@ -62,7 +77,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="AI Trading Sim",
-    version="1.0.0",
+    version="1.1.0",
     description="KI-Paper-Trading-Simulation (Home Assistant Add-on)",
     lifespan=lifespan,
 )
@@ -82,10 +97,12 @@ async def serve_dashboard() -> FileResponse:
 async def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
+        "version": "1.1.0",
         "sqlite_journal_mode": db.get_pragma("journal_mode"),
         "paused": trading_engine.is_paused(),
         "cycle_running": scheduler.is_cycle_running,
         "assets_loaded": len(market_data.latest_snapshots),
+        "ha_bridge_connected": ha_bridge.is_available,
     }
 
 
@@ -97,9 +114,15 @@ async def get_dashboard() -> dict[str, Any]:
         if s.get("price_usd")
     }
     payload = analytics.get_dashboard_payload(spots)
+    payload["macro_regime"] = market_data.macro_regime
+    payload["system"]["version"] = "1.1.0"
     payload["system"]["cycle_running"] = scheduler.is_cycle_running
     payload["system"]["last_market_update"] = market_data.last_snapshot_at
     payload["system"]["eurusd_rate"] = market_data.last_eurusd_rate
+    payload["system"]["trailing_stop_enabled"] = settings.trailing_stop_enabled
+    payload["system"]["max_same_class_positions"] = settings.max_same_class_positions
+    payload["system"]["earnings_blackout_hours"] = settings.earnings_blackout_hours
+    payload["system"]["ha_bridge_connected"] = ha_bridge.is_available
     return payload
 
 
@@ -118,8 +141,79 @@ async def get_positions() -> dict[str, Any]:
         item["current_price"] = live_px
         item["unrealized_pnl_usd"] = round(upnl, 2)
         item["return_on_margin_pct"] = round(rom_pct, 2)
+        item["trailing_active"] = bool(pos.get("trailing_active"))
         enriched.append(item)
     return {"positions": enriched}
+
+
+@app.post("/api/positions/{position_id}/close")
+async def close_position_manually(position_id: int) -> dict[str, Any]:
+    pos = db.get_position_by_id(position_id)
+    if pos is None or pos["status"] != "OPEN":
+        raise HTTPException(status_code=404, detail=f"Offene Position #{position_id} nicht gefunden.")
+
+    sym = pos["asset"]
+    spots = await market_data.fetch_spot_prices([sym])
+    exit_px = spots.get(sym) or float(
+        (market_data.latest_snapshots.get(sym) or {}).get("price_usd") or pos["current_price"]
+    )
+    try:
+        res = await trading_engine.manual_close_position(position_id, exit_px)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    await scheduler._notify_closed_events([res])
+    await scheduler.sync_ha_sensors()
+    return res
+
+
+@app.patch("/api/positions/{position_id}/sl-tp")
+async def update_position_sl_tp(position_id: int, body: UpdateSlTpRequest) -> dict[str, Any]:
+    pos = db.get_position_by_id(position_id)
+    if pos is None or pos["status"] != "OPEN":
+        raise HTTPException(status_code=404, detail=f"Offene Position #{position_id} nicht gefunden.")
+
+    sym = pos["asset"]
+    live_px = float(
+        (market_data.latest_snapshots.get(sym) or {}).get("price_usd") or pos["current_price"]
+    )
+    try:
+        res = await trading_engine.manual_update_sl_tp(
+            position_id, body.stop_loss, body.take_profit, live_px
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    await scheduler.sync_ha_sensors()
+    return res
+
+
+@app.get("/api/chart/{symbol:path}")
+async def get_asset_chart(symbol: str) -> dict[str, Any]:
+    clean_symbol = symbol.strip()
+    if clean_symbol not in ASSET_MAP:
+        raise HTTPException(status_code=404, detail=f"Asset '{clean_symbol}' nicht gefunden.")
+
+    bars = await market_data.get_chart_series(clean_symbol)
+    open_pos = next(
+        (p for p in db.get_open_positions() if p["asset"] == clean_symbol),
+        None,
+    )
+    recent_trades = db.query_all(
+        "SELECT id, side, entry_price, exit_price, stop_loss, take_profit, net_pnl_usd, close_reason, opened_at, closed_at "
+        "FROM trades WHERE asset = ? ORDER BY closed_at DESC LIMIT 5",
+        (clean_symbol,),
+    )
+    snap = market_data.latest_snapshots.get(clean_symbol) or {}
+    return {
+        "asset": clean_symbol,
+        "name": ASSET_MAP[clean_symbol].name,
+        "asset_class": ASSET_MAP[clean_symbol].asset_class,
+        "price_usd": snap.get("price_usd"),
+        "bars": bars,
+        "open_position": open_pos,
+        "recent_trades": recent_trades,
+    }
 
 
 @app.get("/api/trades")
@@ -178,15 +272,22 @@ async def get_universe() -> dict[str, Any]:
                 "rsi_14_15m": tf15m.get("rsi_14"),
                 "atr_14_1h": tf1h.get("atr_14"),
                 "volume_ratio_1h": tf1h.get("volume_ratio"),
+                "macd_hist_1h": tf1h.get("macd_hist"),
+                "macd_cross_1h": tf1h.get("macd_cross"),
+                "bb_squeeze_1h": bool(tf1h.get("bb_squeeze", False)),
+                "bb_width_pct_1h": tf1h.get("bb_width_pct"),
                 "ema_20_1h": tf1h.get("ema_20"),
                 "ema_50_1h": tf1h.get("ema_50"),
                 "ema_200_1h": tf1h.get("ema_200"),
+                "earnings_blackout": bool(snap.get("earnings_blackout", False)),
+                "next_earnings_at": snap.get("next_earnings_at"),
                 "news_24h": news_counts.get(spec.symbol, 0),
                 "updated_at": snap.get("updated_at"),
             }
         )
     return {
         "assets": assets,
+        "macro_regime": market_data.macro_regime,
         "eurusd_rate": market_data.last_eurusd_rate,
         "last_update": market_data.last_snapshot_at,
     }
@@ -215,6 +316,7 @@ async def get_news(limit: int = 40) -> dict[str, Any]:
 async def pause_bot() -> dict[str, Any]:
     trading_engine.set_paused(True)
     logger.info("Simulation durch Benutzer pausiert.")
+    await scheduler.sync_ha_sensors()
     return {"paused": True}
 
 
@@ -222,6 +324,7 @@ async def pause_bot() -> dict[str, Any]:
 async def resume_bot() -> dict[str, Any]:
     trading_engine.set_paused(False)
     logger.info("Simulation durch Benutzer fortgesetzt.")
+    await scheduler.sync_ha_sensors()
     return {"paused": False}
 
 
@@ -229,8 +332,7 @@ async def resume_bot() -> dict[str, Any]:
 async def trigger_cycle() -> dict[str, Any]:
     if scheduler.is_cycle_running:
         raise HTTPException(status_code=409, detail="Ein KI-Zyklus läuft bereits.")
-    result = await scheduler.run_trading_cycle(trigger_source="MANUAL")
-    return result
+    return await scheduler.run_trading_cycle(trigger_source="MANUAL")
 
 
 @app.post("/api/control/run-review")

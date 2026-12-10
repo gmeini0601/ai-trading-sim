@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import ccxt
@@ -44,8 +44,15 @@ def _safe_float(val: Any) -> float | None:
         return None
 
 
+def _col_by_prefix(df: pd.DataFrame, prefix: str) -> pd.Series | None:
+    for col in df.columns:
+        if str(col).startswith(prefix):
+            return df[col]
+    return None
+
+
 def compute_timeframe_indicators(df: pd.DataFrame) -> dict[str, Any]:
-    """Compute EMA 20/50/200, RSI(14), ATR(14), and Volume Ratio for one OHLCV dataframe."""
+    """Compute EMA 20/50/200, RSI(14), ATR(14), Volume Ratio, MACD(12,26,9), and Bollinger Squeeze."""
     if df is None or df.empty or len(df) < 15:
         return {}
 
@@ -77,14 +84,63 @@ def compute_timeframe_indicators(df: pd.DataFrame) -> dict[str, Any]:
     rsi14 = _safe_float(rsi14_s.iloc[-1]) if rsi14_s is not None and not rsi14_s.empty else None
     atr14 = _safe_float(atr14_s.iloc[-1]) if atr14_s is not None and not atr14_s.empty else None
 
+    # MACD (12, 26, 9)
+    macd_hist: float | None = None
+    macd_cross: str | None = None
+    if len(work) >= 35:
+        macd_df = ta.macd(close, fast=12, slow=26, signal=9)
+        if macd_df is not None and not macd_df.empty:
+            hist_s = _col_by_prefix(macd_df, "MACDh_")
+            if hist_s is not None:
+                valid_hist = hist_s.dropna()
+                if len(valid_hist) >= 2:
+                    prev_h = _safe_float(valid_hist.iloc[-2])
+                    curr_h = _safe_float(valid_hist.iloc[-1])
+                    if curr_h is not None:
+                        macd_hist = round(curr_h, 5)
+                    if prev_h is not None and curr_h is not None:
+                        if prev_h <= 0 < curr_h:
+                            macd_cross = "BULLISH"
+                        elif prev_h >= 0 > curr_h:
+                            macd_cross = "BEARISH"
+
+    # Bollinger Bands (20, 2.0) & Squeeze
+    bb_upper: float | None = None
+    bb_lower: float | None = None
+    bb_width_pct: float | None = None
+    bb_squeeze = False
+    if len(work) >= 25:
+        bb_df = ta.bbands(close, length=20, std=2.0)
+        if bb_df is not None and not bb_df.empty:
+            bbl_s = _col_by_prefix(bb_df, "BBL_")
+            bbm_s = _col_by_prefix(bb_df, "BBM_")
+            bbu_s = _col_by_prefix(bb_df, "BBU_")
+            bbb_s = _col_by_prefix(bb_df, "BBB_")
+            if bbl_s is not None and bbm_s is not None and bbu_s is not None:
+                bb_lower = _safe_float(bbl_s.iloc[-1])
+                bb_mid = _safe_float(bbm_s.iloc[-1])
+                bb_upper = _safe_float(bbu_s.iloc[-1])
+                bw_series = (
+                    bbb_s.dropna()
+                    if bbb_s is not None and not bbb_s.dropna().empty
+                    else ((bbu_s - bbl_s) / bbm_s.replace(0, np.nan) * 100.0).dropna()
+                )
+                if not bw_series.empty:
+                    curr_bw = _safe_float(bw_series.iloc[-1])
+                    if curr_bw is not None:
+                        bb_width_pct = round(curr_bw, 2)
+                        if len(bw_series) >= 20:
+                            q20 = float(bw_series.tail(50).quantile(0.20))
+                            bb_squeeze = curr_bw <= q20
+                elif bb_lower and bb_upper and bb_mid and bb_mid > 0:
+                    bb_width_pct = round((bb_upper - bb_lower) / bb_mid * 100.0, 2)
+
     vol_ratio: float | None = None
     if len(work) >= 21 and float(volume.sum()) > 0:
-        # Use completed bars mean (excluding current forming bar) for stable ratio
         completed_mean = float(volume.iloc[-21:-1].mean())
         if completed_mean > 0:
             latest_vol = float(volume.iloc[-1])
             prev_completed_vol = float(volume.iloc[-2])
-            # If the current candle just opened (< 10% of previous bar), inspect the just-closed bar too
             if latest_vol < prev_completed_vol * 0.1 and len(work) >= 22:
                 prev_mean = float(volume.iloc[-22:-2].mean())
                 if prev_mean > 0:
@@ -103,6 +159,12 @@ def compute_timeframe_indicators(df: pd.DataFrame) -> dict[str, Any]:
         "rsi_14": round(rsi14, 2) if rsi14 is not None else None,
         "atr_14": round_price(atr14),
         "volume_ratio": vol_ratio,
+        "macd_hist": macd_hist,
+        "macd_cross": macd_cross,
+        "bb_upper": round_price(bb_upper),
+        "bb_lower": round_price(bb_lower),
+        "bb_width_pct": bb_width_pct,
+        "bb_squeeze": bb_squeeze,
         "bars": int(len(work)),
     }
 
@@ -113,7 +175,7 @@ def _resample_1h_to_4h(df_1h: pd.DataFrame) -> pd.DataFrame:
     work = df_1h.copy()
     if not isinstance(work.index, pd.DatetimeIndex):
         work.index = pd.to_datetime(work.index, utc=True)
-    resampled = (
+    return (
         work.resample("4h")
         .agg(
             {
@@ -126,7 +188,6 @@ def _resample_1h_to_4h(df_1h: pd.DataFrame) -> pd.DataFrame:
         )
         .dropna(subset=["open", "high", "low", "close"])
     )
-    return resampled
 
 
 def _ohlcv_to_df(rows: list[list[float]]) -> pd.DataFrame:
@@ -138,8 +199,40 @@ def _ohlcv_to_df(rows: list[list[float]]) -> pd.DataFrame:
     return df
 
 
+def _parse_calendar_earnings_dt(cal: Any) -> datetime | None:
+    if cal is None:
+        return None
+    raw_val: Any = None
+    if isinstance(cal, dict):
+        dates = cal.get("Earnings Date")
+        if isinstance(dates, (list, tuple)) and dates:
+            raw_val = dates[0]
+        elif dates is not None:
+            raw_val = dates
+    elif isinstance(cal, pd.DataFrame) and not cal.empty:
+        for key in ("Earnings Date", 0):
+            if key in cal.index:
+                raw_val = cal.loc[key].iloc[0]
+                break
+            if key in cal.columns:
+                raw_val = cal[key].iloc[0]
+                break
+
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, datetime):
+        return raw_val if raw_val.tzinfo else raw_val.replace(tzinfo=timezone.utc)
+    if isinstance(raw_val, date):
+        return datetime(raw_val.year, raw_val.month, raw_val.day, 14, 0, tzinfo=timezone.utc)
+    try:
+        ts = pd.to_datetime(raw_val, utc=True)
+        return ts.to_pydatetime()
+    except Exception:
+        return None
+
+
 class MarketDataService:
-    """Fetches real-time and OHLCV market data across ccxt (24/7) and yfinance (stocks/ETFs/FX)."""
+    """Fetches real-time, OHLCV, macro regime, earnings, and chart series across ccxt and yfinance."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -147,7 +240,21 @@ class MarketDataService:
         self._eurusd_fetched_at: float = 0.0
         self._ccxt_clients: dict[str, ccxt.Exchange] = {}
         self._latest_snapshots: dict[str, dict[str, Any]] = {}
+        self._recent_ohlcv_1h: dict[str, list[dict[str, Any]]] = {}
+        self._earnings_cache: dict[str, str | None] = {}
+        self._earnings_fetched_at: float = 0.0
+        self._macro_regime: dict[str, Any] = {
+            "regime": "NEUTRAL",
+            "vix": None,
+            "dxy": None,
+            "fear_greed_value": None,
+            "fear_greed_label": None,
+            "summary_de": "Makro-Daten werden geladen…",
+            "updated_at": None,
+        }
+        self._macro_fetched_at: float = 0.0
         self._last_snapshot_at: str | None = None
+
         self._yf_session = requests.Session()
         self._yf_session.headers.update(
             {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -168,6 +275,10 @@ class MarketDataService:
     def last_snapshot_at(self) -> str | None:
         return self._last_snapshot_at
 
+    @property
+    def macro_regime(self) -> dict[str, Any]:
+        return self._macro_regime
+
     def _exchange_order(self) -> list[str]:
         pref = self.settings.crypto_exchange
         base_order = ["kraken", "kucoin", "binance"]
@@ -187,7 +298,6 @@ class MarketDataService:
         if canonical_symbol in client.markets:
             return canonical_symbol
         base, quote = canonical_symbol.split("/")
-        # Kraken lists NEAR/USD and HBAR/USD instead of /USDT
         if quote == "USDT" and f"{base}/USD" in client.markets:
             return f"{base}/USD"
         return None
@@ -214,8 +324,7 @@ class MarketDataService:
                 async with httpx.AsyncClient(timeout=6.0) as client:
                     resp = await client.get("https://api.frankfurter.app/latest?from=EUR&to=USD")
                     if resp.status_code == 200:
-                        data = resp.json()
-                        val = _safe_float(data.get("rates", {}).get("USD"))
+                        val = _safe_float(resp.json().get("rates", {}).get("USD"))
                         if val and 0.5 < val < 2.5:
                             rate = val
             except Exception as exc:
@@ -225,6 +334,111 @@ class MarketDataService:
             self._eurusd_rate = round(rate, 6)
             self._eurusd_fetched_at = now
         return self._eurusd_rate
+
+    async def refresh_macro_regime(self, force: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        if not force and (now - self._macro_fetched_at) < 900 and self._macro_regime.get("updated_at"):
+            return self._macro_regime
+
+        def _fetch_vix_dxy() -> tuple[float | None, float | None]:
+            vix_val = None
+            dxy_val = None
+            try:
+                raw = yf.download(
+                    tickers=["^VIX", "DX-Y.NYB"],
+                    period="5d",
+                    interval="1h",
+                    group_by="ticker",
+                    auto_adjust=True,
+                    progress=False,
+                    threads=True,
+                    session=self._yf_session,
+                )
+                if raw is not None and not raw.empty and isinstance(raw.columns, pd.MultiIndex):
+                    top = set(raw.columns.get_level_values(0))
+                    if "^VIX" in top and not raw["^VIX"]["Close"].dropna().empty:
+                        vix_val = _safe_float(raw["^VIX"]["Close"].dropna().iloc[-1])
+                    if "DX-Y.NYB" in top and not raw["DX-Y.NYB"]["Close"].dropna().empty:
+                        dxy_val = _safe_float(raw["DX-Y.NYB"]["Close"].dropna().iloc[-1])
+            except Exception as exc:
+                logger.debug("VIX/DXY Fehler: %s", exc)
+            return vix_val, dxy_val
+
+        async def _fetch_fng() -> tuple[int | None, str | None]:
+            try:
+                async with httpx.AsyncClient(timeout=6.0) as client:
+                    resp = await client.get("https://api.alternative.me/fng/?limit=1")
+                    if resp.status_code == 200:
+                        data = resp.json().get("data", [])
+                        if data:
+                            return int(data[0]["value"]), str(data[0].get("value_classification", ""))
+            except Exception as exc:
+                logger.debug("Fear & Greed Fehler: %s", exc)
+            return None, None
+
+        (vix_val, dxy_val), (fng_val, fng_label) = await asyncio.gather(
+            asyncio.to_thread(_fetch_vix_dxy),
+            _fetch_fng(),
+        )
+
+        spy_snap = self._latest_snapshots.get("SPY") or {}
+        spy_px = _safe_float(spy_snap.get("price_usd"))
+        spy_ema50 = _safe_float(((spy_snap.get("timeframes") or {}).get("1h") or {}).get("ema_50"))
+        spy_below_ema50 = bool(spy_px and spy_ema50 and spy_px < spy_ema50)
+
+        regime = "NEUTRAL"
+        if (vix_val is not None and vix_val >= 25.0) or (
+            fng_val is not None and fng_val <= 25 and spy_below_ema50
+        ):
+            regime = "RISK_OFF"
+        elif (
+            (vix_val is None or vix_val < 18.5)
+            and (fng_val is None or fng_val >= 48)
+            and not spy_below_ema50
+        ):
+            regime = "RISK_ON"
+
+        parts: list[str] = []
+        if vix_val is not None:
+            parts.append(f"VIX {vix_val:.2f}")
+        if dxy_val is not None:
+            parts.append(f"DXY {dxy_val:.2f}")
+        if fng_val is not None:
+            parts.append(f"Crypto F&G {fng_val} ({fng_label})")
+
+        self._macro_regime = {
+            "regime": regime,
+            "vix": round(vix_val, 2) if vix_val is not None else None,
+            "dxy": round(dxy_val, 2) if dxy_val is not None else None,
+            "fear_greed_value": fng_val,
+            "fear_greed_label": fng_label,
+            "spy_above_ema50": not spy_below_ema50 if (spy_px and spy_ema50) else None,
+            "summary_de": " · ".join(parts) if parts else "Keine Makro-Indikatoren verfügbar",
+            "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        }
+        self._macro_fetched_at = now
+        return self._macro_regime
+
+    async def refresh_earnings_dates(self, force: bool = False) -> dict[str, str | None]:
+        now = time.monotonic()
+        if not force and self._earnings_cache and (now - self._earnings_fetched_at) < 21600:
+            return self._earnings_cache
+
+        stock_syms = [a.symbol for a in YFINANCE_ASSETS if a.asset_class == "STOCKS"]
+
+        def _fetch_one(sym: str) -> tuple[str, str | None]:
+            try:
+                cal = yf.Ticker(sym, session=self._yf_session).calendar
+                dt = _parse_calendar_earnings_dt(cal)
+                return sym, (dt.isoformat() if dt else None)
+            except Exception:
+                return sym, self._earnings_cache.get(sym)
+
+        results = await asyncio.gather(*(asyncio.to_thread(_fetch_one, s) for s in stock_syms))
+        for sym, iso_dt in results:
+            self._earnings_cache[sym] = iso_dt
+        self._earnings_fetched_at = now
+        return self._earnings_cache
 
     def _fetch_single_crypto_ohlcv_sync(self, canonical_symbol: str) -> dict[str, pd.DataFrame]:
         frames: dict[str, pd.DataFrame] = {}
@@ -257,7 +471,6 @@ class MarketDataService:
                 return frames
             except Exception as exc:
                 logger.debug("ccxt %s (%s) fehlgeschlagen: %s", ex_id, canonical_symbol, exc)
-                # Drop potentially stale client on connection failures
                 self._ccxt_clients.pop(ex_id, None)
         return frames
 
@@ -295,7 +508,6 @@ class MarketDataService:
         except Exception as exc:
             logger.warning("yfinance Batch-Download (%s) fehlgeschlagen: %s", interval, exc)
 
-        # Fallback for any missing ticker
         for sym in symbols:
             if sym not in result or result[sym].empty:
                 try:
@@ -309,6 +521,60 @@ class MarketDataService:
                 except Exception as exc:
                     logger.debug("yfinance Fallback %s (%s) Fehler: %s", sym, interval, exc)
         return result
+
+    def _store_chart_series(self, symbol: str, df_1h: pd.DataFrame | None) -> None:
+        if df_1h is None or df_1h.empty:
+            return
+        work = df_1h.tail(140).copy()
+        work.columns = [str(c).lower() for c in work.columns]
+        close = pd.to_numeric(work["close"], errors="coerce")
+        ema20 = ta.ema(close, length=20) if len(work) >= 20 else None
+        ema50 = ta.ema(close, length=50) if len(work) >= 50 else None
+        tail = work.tail(96)
+        bars: list[dict[str, Any]] = []
+        for idx_ts, row in tail.iterrows():
+            c_val = _safe_float(row.get("close"))
+            if c_val is None:
+                continue
+            e20 = _safe_float(ema20.loc[idx_ts]) if ema20 is not None and idx_ts in ema20.index else None
+            e50 = _safe_float(ema50.loc[idx_ts]) if ema50 is not None and idx_ts in ema50.index else None
+            bars.append(
+                {
+                    "t": idx_ts.isoformat() if hasattr(idx_ts, "isoformat") else str(idx_ts),
+                    "o": round_price(_safe_float(row.get("open"))),
+                    "h": round_price(_safe_float(row.get("high"))),
+                    "l": round_price(_safe_float(row.get("low"))),
+                    "c": round_price(c_val),
+                    "ema_20": round_price(e20),
+                    "ema_50": round_price(e50),
+                }
+            )
+        if bars:
+            self._recent_ohlcv_1h[symbol] = bars
+
+    async def get_chart_series(self, symbol: str) -> list[dict[str, Any]]:
+        if symbol not in ASSET_MAP:
+            return []
+        if symbol in self._recent_ohlcv_1h and self._recent_ohlcv_1h[symbol]:
+            return self._recent_ohlcv_1h[symbol]
+
+        spec = ASSET_MAP[symbol]
+        eurusd = await self.get_eurusd_rate()
+        df_1h: pd.DataFrame | None = None
+        if spec.source == "ccxt":
+            res = await asyncio.to_thread(self._fetch_single_crypto_ohlcv_sync, symbol)
+            df_1h = res.get("1h")
+        else:
+            res = await asyncio.to_thread(self._fetch_yfinance_batch_sync, [symbol], "1h", "1mo")
+            df_1h = res.get(symbol)
+            if df_1h is not None and not df_1h.empty and spec.currency == "EUR":
+                for col in ("open", "high", "low", "close"):
+                    if col in df_1h.columns:
+                        df_1h[col] = pd.to_numeric(df_1h[col], errors="coerce") * eurusd
+
+        if df_1h is not None and not df_1h.empty:
+            self._store_chart_series(symbol, df_1h)
+        return self._recent_ohlcv_1h.get(symbol, [])
 
     def _build_asset_snapshot(
         self,
@@ -345,6 +611,9 @@ class MarketDataService:
         if s4h is None and s1h is not None:
             s4h = _resample_1h_to_4h(s1h)
 
+        if s1h is not None and not s1h.empty:
+            self._store_chart_series(symbol, s1h)
+
         ref_df = s15 if (s15 is not None and not s15.empty) else s1h
         if ref_df is None or ref_df.empty:
             return None
@@ -357,7 +626,6 @@ class MarketDataService:
         cutoff_24h = now_utc - timedelta(hours=24)
         cutoff_7d = now_utc - timedelta(days=7)
 
-        # 24h & 7d High/Low
         hist_src = s1h if (s1h is not None and not s1h.empty) else ref_df
         window_24h = hist_src[hist_src.index >= cutoff_24h]
         if window_24h.empty:
@@ -388,6 +656,17 @@ class MarketDataService:
         ind_1h = compute_timeframe_indicators(s1h) if s1h is not None else {}
         ind_4h = compute_timeframe_indicators(s4h) if s4h is not None else {}
 
+        next_earnings_iso = self._earnings_cache.get(symbol)
+        earnings_blackout = False
+        if next_earnings_iso and self.settings.earnings_blackout_hours > 0:
+            try:
+                e_dt = datetime.fromisoformat(next_earnings_iso)
+                hrs = (e_dt - now_utc).total_seconds() / 3600.0
+                if -12.0 <= hrs <= float(self.settings.earnings_blackout_hours):
+                    earnings_blackout = True
+            except Exception:
+                pass
+
         market_open, market_note = is_market_open(symbol, now_utc)
         return {
             "asset": symbol,
@@ -405,6 +684,8 @@ class MarketDataService:
             "low_7d": round_price(low_7d),
             "change_1h_pct": change_1h_pct,
             "change_24h_pct": change_24h_pct,
+            "next_earnings_at": next_earnings_iso,
+            "earnings_blackout": earnings_blackout,
             "timeframes": {
                 "15m": ind_15m,
                 "1h": ind_1h,
@@ -415,10 +696,12 @@ class MarketDataService:
         }
 
     async def refresh_all_snapshots(self) -> dict[str, dict[str, Any]]:
-        """Fetch OHLCV (15m/1h/4h) and compute pandas-ta indicators for all 32 assets."""
-        eurusd_rate = await self.get_eurusd_rate()
+        """Fetch OHLCV (15m/1h/4h), earnings calendar, indicators, and macro regime."""
+        eurusd_rate, _ = await asyncio.gather(
+            self.get_eurusd_rate(),
+            self.refresh_earnings_dates(),
+        )
 
-        # Run crypto fetches concurrently via thread pool and yfinance batches in parallel
         yf_symbols = [a.symbol for a in YFINANCE_ASSETS]
         crypto_tasks = [
             asyncio.to_thread(self._fetch_single_crypto_ohlcv_sync, a.symbol)
@@ -466,16 +749,18 @@ class MarketDataService:
             else:
                 logger.warning("yfinance-Snapshot für %s nicht verfügbar", asset.symbol)
 
-        # Preserve prior snapshot for any temporarily flaky asset so UI remains populated
         merged = dict(self._latest_snapshots)
         merged.update(snapshots)
         self._latest_snapshots = merged
         self._last_snapshot_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        await self.refresh_macro_regime()
+
         logger.info(
-            "Marktdaten aktualisiert: %d/%d Assets geladen (EUR/USD=%.4f)",
+            "Marktdaten aktualisiert: %d/%d Assets geladen (EUR/USD=%.4f, Regime=%s)",
             len(snapshots),
             len(ASSET_UNIVERSE),
             eurusd_rate,
+            self._macro_regime.get("regime"),
         )
         return self._latest_snapshots
 
@@ -526,7 +811,6 @@ class MarketDataService:
         return prices
 
     async def fetch_spot_prices(self, symbols: list[str]) -> dict[str, float]:
-        """Lightweight live spot quote lookup for 60s SL/TP monitor & benchmarks."""
         unique_syms = list(dict.fromkeys(s for s in symbols if s in ASSET_MAP))
         if not unique_syms:
             return {}
@@ -554,7 +838,6 @@ class MarketDataService:
         if isinstance(y_prices, dict):
             combined.update(y_prices)
 
-        # Update cached snapshot prices in-place for UI freshness
         now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         for sym, px in combined.items():
             if sym in self._latest_snapshots:

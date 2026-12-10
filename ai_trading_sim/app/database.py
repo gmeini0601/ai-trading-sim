@@ -23,11 +23,12 @@ class Database:
         self._conn = sqlite3.connect(
             str(self.db_path),
             check_same_thread=False,
-            isolation_level=None,  # Explicit transaction control
+            isolation_level=None,
         )
         self._conn.row_factory = sqlite3.Row
         self._configure_pragmas()
         self._create_schema()
+        self._migrate_schema()
 
     def _configure_pragmas(self) -> None:
         with self._lock:
@@ -89,7 +90,13 @@ class Database:
                     opened_at TEXT NOT NULL,
                     closed_at TEXT,
                     close_reason TEXT,
-                    cycle_id INTEGER
+                    cycle_id INTEGER,
+                    initial_stop_loss REAL,
+                    trailing_active INTEGER NOT NULL DEFAULT 0,
+                    peak_favorable_price REAL,
+                    atr_at_entry REAL,
+                    sl_tp_updates_count INTEGER NOT NULL DEFAULT 0,
+                    last_sl_update_reason TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS trades (
@@ -174,6 +181,32 @@ class Database:
                 """
             )
 
+    def _migrate_schema(self) -> None:
+        """Backward-compatible ALTER TABLE migrations for existing v1.0.0 databases."""
+        with self._lock:
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(positions);").fetchall()
+            }
+            migrations = [
+                ("initial_stop_loss", "ALTER TABLE positions ADD COLUMN initial_stop_loss REAL"),
+                ("trailing_active", "ALTER TABLE positions ADD COLUMN trailing_active INTEGER NOT NULL DEFAULT 0"),
+                ("peak_favorable_price", "ALTER TABLE positions ADD COLUMN peak_favorable_price REAL"),
+                ("atr_at_entry", "ALTER TABLE positions ADD COLUMN atr_at_entry REAL"),
+                ("sl_tp_updates_count", "ALTER TABLE positions ADD COLUMN sl_tp_updates_count INTEGER NOT NULL DEFAULT 0"),
+                ("last_sl_update_reason", "ALTER TABLE positions ADD COLUMN last_sl_update_reason TEXT"),
+            ]
+            with self.transaction() as conn:
+                for col_name, ddl in migrations:
+                    if col_name not in cols:
+                        conn.execute(ddl)
+                conn.execute(
+                    "UPDATE positions SET initial_stop_loss = stop_loss WHERE initial_stop_loss IS NULL"
+                )
+                conn.execute(
+                    "UPDATE positions SET peak_favorable_price = current_price WHERE peak_favorable_price IS NULL"
+                )
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
@@ -212,7 +245,6 @@ class Database:
             row = cur.fetchone()
             return str(row[0]) if row else ""
 
-    # --- Bot State Helpers ---
     def get_state(self, key: str, default: str | None = None) -> str | None:
         row = self.query_one("SELECT value FROM bot_state WHERE key = ?", (key,))
         return row["value"] if row else default
@@ -255,6 +287,9 @@ class Database:
         return self.query_all(
             "SELECT * FROM positions WHERE status = 'OPEN' ORDER BY opened_at DESC"
         )
+
+    def get_position_by_id(self, position_id: int) -> dict[str, Any] | None:
+        return self.query_one("SELECT * FROM positions WHERE id = ?", (position_id,))
 
     def get_recent_trades(self, limit: int = 200) -> list[dict[str, Any]]:
         return self.query_all(

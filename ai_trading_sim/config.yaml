@@ -1,7 +1,7 @@
 name: "AI Trading Sim"
-version: "1.0.0"
+version: "1.1.0"
 slug: "ai_trading_sim"
-description: "Vollautomatische KI-Paper-Trading-Simulation mit Google Gemini API, Marktdaten-Analyse (ccxt/yfinance/pandas-ta) und Ingress-Dashboard."
+description: "Vollautomatische KI-Paper-Trading-Simulation mit Google Gemini API, Marktdaten-Analyse (ccxt/yfinance/pandas-ta), Trailing-Stop, HA-Sensoren und Ingress-Dashboard."
 arch:
   - aarch64
   - amd64
@@ -9,6 +9,7 @@ init: true
 startup: application
 boot: auto
 stage: stable
+homeassistant_api: true
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:chart-line
@@ -31,6 +32,11 @@ options:
   crypto_exchange: "auto"
   review_timezone: "Europe/Berlin"
   simulation_days: 30
+  ha_notifications_enabled: true
+  ha_notify_service: "notify"
+  trailing_stop_enabled: true
+  max_same_class_positions: 2
+  earnings_blackout_hours: 48
   log_level: "info"
 schema:
   gemini_api_key: "password?"
@@ -46,4 +52,9 @@ schema:
   cryptopanic_api_key: "password?"
   review_timezone: str
   simulation_days: "int(1,365)"
+  ha_notifications_enabled: bool
+  ha_notify_service: str
+  trailing_stop_enabled: bool
+  max_same_class_positions: "int(1,5)"
+  earnings_blackout_hours: "int(0,168)"
   log_level: "list(debug|info|warning|error)"

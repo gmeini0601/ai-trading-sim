@@ -19,16 +19,17 @@ class OrderAction(str, Enum):
     BUY_LONG = "BUY_LONG"
     SELL_SHORT = "SELL_SHORT"
     CLOSE = "CLOSE"
+    UPDATE_SL_TP = "UPDATE_SL_TP"
     HOLD = "HOLD"
 
 
 class AIOrderDecision(BaseModel):
     action: OrderAction
     asset: str = Field(description="Exaktes Asset-Symbol aus der Shortlist, z. B. BTC/USDT oder NVDA")
-    margin_usd: float = Field(ge=0.0, description="Einsatz/Margin in USD (max 20% Gesamtkapital, 0 bei CLOSE/HOLD)")
-    leverage: float = Field(ge=0.0, description="Hebel: 1.0 bis 3.0 für Krypto, 1.0 bis 5.0 für Aktien/Rohstoffe/Indizes (0 oder 1 bei HOLD/CLOSE)")
-    stop_loss: float = Field(ge=0.0, description="Pflicht-Stop-Loss-Kurs in USD (0 bei HOLD/CLOSE)")
-    take_profit: float = Field(ge=0.0, description="Pflicht-Take-Profit-Kurs in USD (0 bei HOLD/CLOSE)")
+    margin_usd: float = Field(ge=0.0, description="Einsatz/Margin in USD (max 20% Gesamtkapital, 0 bei CLOSE/HOLD/UPDATE_SL_TP)")
+    leverage: float = Field(ge=0.0, description="Hebel: 1.0 bis 3.0 für Krypto, 1.0 bis 5.0 für Aktien/Rohstoffe/Indizes (0 oder 1 bei CLOSE/HOLD/UPDATE_SL_TP)")
+    stop_loss: float = Field(ge=0.0, description="Pflicht-Stop-Loss-Kurs in USD (auch bei UPDATE_SL_TP; 0 bei HOLD/CLOSE)")
+    take_profit: float = Field(ge=0.0, description="Pflicht-Take-Profit-Kurs in USD (auch bei UPDATE_SL_TP; 0 bei HOLD/CLOSE)")
     confidence: int = Field(ge=0, le=100, description="Überzeugungsgrad von 0 bis 100")
     reasoning: str = Field(description="Präzise Begründung auf Deutsch, maximal 3 Sätze.")
 
@@ -51,11 +52,6 @@ def calculate_gemini_cost(
     total_tokens: int,
     eurusd_rate: float,
 ) -> tuple[float, float]:
-    """
-    Calculate API cost in USD and EUR using Gemini Pro paid-tier rates:
-    <= 200k input tokens: $2.00 / 1M input, $12.00 / 1M output+thinking
-    > 200k input tokens:  $4.00 / 1M input, $18.00 / 1M output+thinking
-    """
     billed_output = max(output_tokens + thinking_tokens, max(0, total_tokens - input_tokens))
     if input_tokens > 200_000:
         in_rate, out_rate = 4.00, 18.00
@@ -198,16 +194,21 @@ class AITrader:
             "HARTE RISIKOREGELN (werden zusätzlich strikt im Python-Code geprüft):\n"
             "1. Max. Positionsgröße: maximal 20% des aktuellen Gesamtkapitals (total_equity_usd) als Margin pro Trade.\n"
             "2. Max. 5 offene Positionen gleichzeitig. Keine Doppelposition im selben Asset.\n"
-            "3. Hebel-Limits: Krypto max. 3.0x, Aktien/Edelmetalle/Rohstoffe/Indizes max. 5.0x.\n"
-            "4. Pflicht-Stop-Loss & Take-Profit bei jeder BUY_LONG / SELL_SHORT Order:\n"
+            f"3. Klumpenrisiko-Schutz: maximal {self.settings.max_same_class_positions} gleichgerichtete Positionen pro Asset-Klasse "
+            "(Krypto-Proxy-Aktien MSTR/COIN zählen zum Krypto-Cluster).\n"
+            "4. Hebel-Limits: Krypto max. 3.0x, Aktien/Edelmetalle/Rohstoffe/Indizes max. 5.0x.\n"
+            "5. Pflicht-Stop-Loss & Take-Profit bei jeder BUY_LONG / SELL_SHORT Order:\n"
             "   - BUY_LONG: stop_loss < aktueller Kurs < take_profit (und SL sicher über Liquidationspreis).\n"
             "   - SELL_SHORT: take_profit < aktueller Kurs < stop_loss (und SL sicher unter Liquidationspreis).\n"
-            "   - Nutze ATR(14) und 24h/7d High/Low für realistische SL/TP-Abstände mit CRV >= 1.8.\n"
-            "5. Gebühren (0,10%) + Slippage (0,02%) fallen je bei Eröffnung UND Schließung auf das Notional an "
-            "(ca. 0,24% Round-Trip auf gehebeltes Volumen). Vermeide Overtrading bei schwachen Signalen!\n"
-            "6. Für bestehende offene Positionen: gib CLOSE zurück, wenn sich das Setup invalidiert hat, oder HOLD.\n"
-            "7. Wenn kein klares Setup vorliegt, gib ein Array mit einem HOLD-Eintrag (asset='PORTFOLIO') zurück.\n"
-            "8. Alle 'reasoning'-Felder MÜSSEN auf Deutsch verfasst sein (maximal 3 prägnante Sätze).\n\n"
+            "   - Nutze ATR(14), MACD-Histogramm, Bollinger-Squeeze und 24h/7d High/Low für CRV >= 1.8.\n"
+            "6. Gebühren (0,10%) + Slippage (0,02%) fallen je bei Eröffnung UND Schließung auf das Notional an. "
+            "Vermeide Overtrading!\n"
+            "7. Positions-Management offener Trades:\n"
+            "   - CLOSE: wenn sich das Setup invalidiert hat.\n"
+            "   - UPDATE_SL_TP: um Gewinne aktiv abzusichern (Stop-Loss enger ziehen / auf Break-Even setzen, niemals Stop-Loss über Initial-SL hinaus ausweiten!).\n"
+            "   - HOLD: wenn kein Handlungsbedarf besteht.\n"
+            "8. Beachte das globale Makro-Regime (VIX, DXY, Crypto Fear & Greed): Bei RISK_OFF keine aggressiven Hebel-Longs; bei Earnings-Blackout keine neuen Aktien-Positionen.\n"
+            "9. Alle 'reasoning'-Felder MÜSSEN auf Deutsch verfasst sein (maximal 3 prägnante Sätze).\n\n"
             "LESSONS LEARNED AUS DEN LETZTEN TAGES-REVIEWS (strikt beachten!):\n"
             f"{lessons_block}"
         )
@@ -219,17 +220,21 @@ class AITrader:
         shortlist: list[dict[str, Any]],
         recent_lessons: list[dict[str, Any]],
         eurusd_rate: float,
+        macro_regime: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         compact_positions = [
             {
                 "asset": p["asset"],
+                "asset_class": p["asset_class"],
                 "side": p["side"],
                 "entry_price": p["entry_price"],
                 "current_price": p["current_price"],
                 "margin_usd": p["margin_usd"],
                 "leverage": p["leverage"],
                 "stop_loss": p["stop_loss"],
+                "initial_stop_loss": p.get("initial_stop_loss"),
                 "take_profit": p["take_profit"],
+                "trailing_active": bool(p.get("trailing_active")),
                 "unrealized_pnl_usd": p["unrealized_pnl_usd"],
                 "opened_at": p["opened_at"],
             }
@@ -243,9 +248,11 @@ class AITrader:
                 "max_margin_per_trade_usd": round(portfolio_summary["total_equity_usd"] * 0.20, 2),
                 "open_positions_count": portfolio_summary["open_positions_count"],
                 "max_open_positions": 5,
+                "max_same_class_positions": self.settings.max_same_class_positions,
                 "daily_pnl_pct": portfolio_summary["daily_pnl_pct"],
                 "circuit_breaker_active": portfolio_summary["circuit_breaker_active"],
             },
+            "makro_regime": macro_regime or {},
             "offene_positionen": compact_positions,
             "shortlist_assets": shortlist,
         }
@@ -280,7 +287,7 @@ class AITrader:
             "Du bist ein strenger Risiko- und Performance-Coach für ein KI-Trading-System. "
             "Analysiere die heutigen abgeschlossenen Trades, abgelehnten Orders und offenen Positionen. "
             "Identifiziere konkrete Fehler (z. B. Overtrading, zu enger Stop-Loss gegen ATR, zu hoher Hebel, "
-            "schlechtes Timing, Gegen-Trend-Einstiege) und formuliere 3 bis 5 messbare 'Lessons Learned' "
+            "Klumpenrisiko, schlechtes Timing) und formuliere 3 bis 5 messbare 'Lessons Learned' "
             "auf Deutsch, die ab morgen im Chef-Trader-Prompt beachtet werden."
         )
 

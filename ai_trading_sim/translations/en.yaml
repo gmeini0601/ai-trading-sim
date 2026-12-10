@@ -38,6 +38,21 @@ configuration:
   simulation_days:
     name: "Simulation Horizon (Days)"
     description: "Target duration of the paper-trading simulation (default: 30 days)."
+  ha_notifications_enabled:
+    name: "Enable HA Push Notifications"
+    description: "Send Home Assistant notifications on trade opens, closes (SL/TP/Trailing), and 23:55 reviews."
+  ha_notify_service:
+    name: "HA Notify Service (comma-separated)"
+    description: "Service name under notify.* (e.g. notify or mobile_app_s24_ralf,mobile_app_handy_simon)."
+  trailing_stop_enabled:
+    name: "Automatic Break-Even & ATR Trailing Stop"
+    description: "Automatically trails stop-loss to break-even (+1.5x ATR) and trailing stop (+2.2x ATR)."
+  max_same_class_positions:
+    name: "Cluster Risk Limit per Class & Direction"
+    description: "Maximum open positions in the same asset class and direction (default: 2)."
+  earnings_blackout_hours:
+    name: "Earnings Blackout (Hours before Earnings)"
+    description: "Blocks new equity entries within N hours before earnings (0 = disabled, default: 48h)."
   log_level:
     name: "Log Level"
     description: "Logging verbosity."

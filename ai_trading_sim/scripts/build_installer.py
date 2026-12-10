@@ -8,8 +8,18 @@ import os
 import tarfile
 from pathlib import Path
 
+import sys
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
-OUTPUT_SCRIPT = ROOT_DIR / "install_on_pi.sh"
+OUTPUT_SCRIPT = (
+    Path(sys.argv[1])
+    if len(sys.argv) > 1
+    else (
+        ROOT_DIR.parent / "install_on_pi.sh"
+        if (ROOT_DIR.parent / "repository.yaml").exists()
+        else ROOT_DIR / "install_on_pi.sh"
+    )
+)
 
 EXCLUDE_DIRS = {".git", "data", "__pycache__", ".pytest_cache", ".venv", "node_modules"}
 EXCLUDE_FILES = {".env", "install_on_pi.sh"}

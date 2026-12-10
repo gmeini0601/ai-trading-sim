@@ -1,10 +1,15 @@
 (() => {
   "use strict";
 
+  const THEME_STORAGE_KEY = "ai_trading_sim_theme";
+
   const state = {
     activeTab: "overview",
+    theme: "dark",
     equityChart: null,
     classChart: null,
+    detailChart: null,
+    positions: [],
     trades: [],
     universe: [],
     expandedPositionIds: new Set(),
@@ -76,6 +81,58 @@
     return "text-slate-300";
   }
 
+  function chartPalette() {
+    const isLight = state.theme === "light";
+    return {
+      grid: isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(148, 163, 184, 0.08)",
+      tick: isLight ? "#475569" : "#94a3b8",
+      tooltipBg: isLight ? "#ffffff" : "#0f172a",
+      tooltipBorder: isLight ? "rgba(15, 23, 42, 0.16)" : "rgba(148, 163, 184, 0.28)",
+      tooltipTitle: isLight ? "#0f172a" : "#f8fafc",
+      tooltipBody: isLight ? "#334155" : "#cbd5e1",
+    };
+  }
+
+  function applyTheme(theme) {
+    state.theme = theme === "light" ? "light" : "dark";
+    const root = document.documentElement;
+    if (state.theme === "light") {
+      root.classList.remove("dark");
+      root.classList.add("light");
+    } else {
+      root.classList.remove("light");
+      root.classList.add("dark");
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, state.theme);
+    } catch (_) {}
+
+    const btn = $("btn-toggle-theme");
+    if (btn) {
+      btn.textContent = state.theme === "light" ? "Dunkle Ansicht" : "Helle Ansicht";
+    }
+
+    const pal = chartPalette();
+    for (const ch of [state.equityChart, state.classChart, state.detailChart]) {
+      if (!ch) continue;
+      if (ch.options.scales?.x) {
+        if (ch.options.scales.x.grid) ch.options.scales.x.grid.color = pal.grid;
+        if (ch.options.scales.x.ticks) ch.options.scales.x.ticks.color = pal.tick;
+      }
+      if (ch.options.scales?.y) {
+        if (ch.options.scales.y.grid) ch.options.scales.y.grid.color = pal.grid;
+        if (ch.options.scales.y.ticks) ch.options.scales.y.ticks.color = pal.tick;
+      }
+      if (ch.options.plugins?.tooltip) {
+        ch.options.plugins.tooltip.backgroundColor = pal.tooltipBg;
+        ch.options.plugins.tooltip.borderColor = pal.tooltipBorder;
+        ch.options.plugins.tooltip.titleColor = pal.tooltipTitle;
+        ch.options.plugins.tooltip.bodyColor = pal.tooltipBody;
+      }
+      ch.update("none");
+    }
+  }
+
   function showToast(msg, isError = false) {
     const el = $("toast");
     if (!el) return;
@@ -89,18 +146,48 @@
   async function apiGet(path) {
     const res = await fetch(path, { cache: "no-store" });
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `HTTP ${res.status}`);
     }
     return res.json();
   }
 
-  async function apiPost(path) {
-    const res = await fetch(path, { method: "POST" });
+  async function apiSend(path, method = "POST", body = null) {
+    const opts = { method, headers: {} };
+    if (body !== null) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(path, opts);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.detail || `HTTP ${res.status}`);
     }
     return data;
+  }
+
+  function renderMacroAndGuards(data) {
+    const m = data.macro_regime || {};
+    const sys = data.system || {};
+
+    const regBadge = $("macro-regime-badge");
+    const reg = m.regime || "NEUTRAL";
+    regBadge.textContent = reg;
+    regBadge.className = `status-pill ${
+      reg === "RISK_ON" ? "status-ok" : reg === "RISK_OFF" ? "status-danger" : "status-neutral"
+    }`;
+
+    $("macro-vix").textContent = `VIX: ${m.vix !== null && m.vix !== undefined ? Number(m.vix).toFixed(2) : "—"}`;
+    $("macro-dxy").textContent = `DXY: ${m.dxy !== null && m.dxy !== undefined ? Number(m.dxy).toFixed(2) : "—"}`;
+    $("macro-fng").textContent =
+      m.fear_greed_value !== null && m.fear_greed_value !== undefined
+        ? `Crypto F&G: ${m.fear_greed_value} (${m.fear_greed_label || ""})`
+        : "Crypto F&G: —";
+
+    $("guard-trailing").textContent = `Trailing-Stop: ${sys.trailing_stop_enabled ? "Aktiv" : "Aus"}`;
+    $("guard-cluster").textContent = `Klumpen-Limit: ${sys.max_same_class_positions || 2}`;
+    $("guard-earnings").textContent = `Earnings-Schutz: ${sys.earnings_blackout_hours ?? 48}h`;
+    $("guard-ha").textContent = `HA-Sensoren: ${sys.ha_bridge_connected ? "Verbunden" : "Lokal"}`;
   }
 
   function renderDashboard(data) {
@@ -111,7 +198,6 @@
 
     state.isPaused = Boolean(s.is_paused);
 
-    // Header badges
     const badge = $("status-badge");
     const pauseBtn = $("btn-toggle-pause");
     if (s.circuit_breaker_active) {
@@ -139,7 +225,8 @@
     $("last-market-update").textContent = fmtDate(sys.last_market_update);
     $("eurusd-rate").textContent = sys.eurusd_rate ? Number(sys.eurusd_rate).toFixed(4) : "—";
 
-    // Banner alerts
+    renderMacroAndGuards(data);
+
     const banner = $("alert-banner");
     const alerts = [];
     let isDanger = false;
@@ -160,7 +247,6 @@
       banner.className = "alert-banner mb-5 hidden";
     }
 
-    // KPI Cards
     $("kpi-equity").textContent = fmtUsd(s.total_equity_usd);
     $("kpi-cash-sub").textContent = `Cash: ${fmtUsd(s.cash_usd)} · Margin: ${fmtUsd(s.locked_margin_usd)}`;
 
@@ -202,6 +288,7 @@
     const botData = points.map((p) => p.bot_equity_usd);
     const spyData = points.map((p) => p.spy_benchmark_usd);
     const btcData = points.map((p) => p.btc_benchmark_usd);
+    const pal = chartPalette();
 
     if (state.equityChart) {
       state.equityChart.data.labels = labels;
@@ -259,11 +346,11 @@
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: "#0f172a",
-            borderColor: "rgba(148,163,184,0.28)",
+            backgroundColor: pal.tooltipBg,
+            borderColor: pal.tooltipBorder,
             borderWidth: 1,
-            titleColor: "#f8fafc",
-            bodyColor: "#cbd5e1",
+            titleColor: pal.tooltipTitle,
+            bodyColor: pal.tooltipBody,
             callbacks: {
               label: (ctx) => `${ctx.dataset.label}: ${fmtUsd(ctx.parsed.y)}`,
             },
@@ -271,13 +358,13 @@
         },
         scales: {
           x: {
-            grid: { color: "rgba(148, 163, 184, 0.08)" },
-            ticks: { color: "#94a3b8", maxTicksLimit: 8, font: { size: 11 } },
+            grid: { color: pal.grid },
+            ticks: { color: pal.tick, maxTicksLimit: 8, font: { size: 11 } },
           },
           y: {
-            grid: { color: "rgba(148, 163, 184, 0.08)" },
+            grid: { color: pal.grid },
             ticks: {
-              color: "#94a3b8",
+              color: pal.tick,
               font: { size: 11 },
               callback: (v) => `$${Number(v).toLocaleString("en-US")}`,
             },
@@ -288,6 +375,7 @@
   }
 
   function renderPositions(positions) {
+    state.positions = positions;
     const body = $("open-positions-body");
     $("open-positions-count").textContent = `${positions.length} / 5 aktiv`;
 
@@ -300,10 +388,13 @@
       .map((p) => {
         const isOpen = state.expandedPositionIds.has(p.id);
         const sideCls = p.side === "LONG" ? "side-long" : "side-short";
+        const trailBadge = p.trailing_active
+          ? `<span class="status-pill status-ok ml-1 text-[10px]">TRAILING</span>`
+          : "";
         return `
           <tr class="data-row">
             <td>
-              <div class="font-semibold text-slate-100">${escapeHtml(p.asset)}</div>
+              <div class="font-semibold text-slate-100">${escapeHtml(p.asset)} ${trailBadge}</div>
               <div class="text-[11px] text-slate-400">${escapeHtml(p.asset_class)}</div>
             </td>
             <td><span class="side-badge ${sideCls}">${escapeHtml(p.side)}</span></td>
@@ -321,16 +412,21 @@
             </td>
             <td class="mono-num text-slate-300">${Number(p.confidence || 0)}%</td>
             <td class="text-right">
-              <button type="button" class="btn btn-ghost text-xs btn-expand-pos" data-pos-id="${p.id}">
-                ${isOpen ? "Ausblenden" : "Begründung"}
-              </button>
+              <div class="inline-flex flex-wrap justify-end gap-1.5">
+                <button type="button" class="btn btn-ghost btn-xs btn-chart-asset" data-asset="${escapeHtml(p.asset)}">Chart</button>
+                <button type="button" class="btn btn-secondary btn-xs btn-edit-sltp" data-pos-id="${p.id}">SL/TP</button>
+                <button type="button" class="btn btn-danger btn-xs btn-close-pos" data-pos-id="${p.id}" data-asset="${escapeHtml(p.asset)}">Schließen</button>
+                <button type="button" class="btn btn-ghost btn-xs btn-expand-pos" data-pos-id="${p.id}">
+                  ${isOpen ? "Weniger" : "KI"}
+                </button>
+              </div>
             </td>
           </tr>
           <tr class="reasoning-row ${isOpen ? "" : "hidden"}" data-pos-detail="${p.id}">
             <td colspan="9">
-              <div class="text-xs leading-relaxed text-slate-300">
-                <span class="font-semibold text-slate-100">KI-Begründung (Eröffnung ${fmtDate(p.opened_at)}):</span>
-                ${escapeHtml(p.ai_reasoning)}
+              <div class="space-y-1 text-xs leading-relaxed text-slate-300">
+                <div><span class="font-semibold text-slate-100">KI-Begründung (Eröffnung ${fmtDate(p.opened_at)}):</span> ${escapeHtml(p.ai_reasoning)}</div>
+                ${p.last_sl_update_reason ? `<div class="text-[11px] text-emerald-400">Letztes SL/TP-Update (${p.sl_tp_updates_count || 0}x): ${escapeHtml(p.last_sl_update_reason)}</div>` : ""}
               </div>
             </td>
           </tr>
@@ -377,9 +473,12 @@
             </td>
             <td><span class="meta-chip text-[11px]">${escapeHtml(t.close_reason)}</span></td>
             <td class="text-right">
-              <button type="button" class="btn btn-ghost text-xs btn-expand-trade" data-trade-id="${t.id}">
-                ${isOpen ? "Ausblenden" : "Begründung"}
-              </button>
+              <div class="inline-flex justify-end gap-1.5">
+                <button type="button" class="btn btn-ghost btn-xs btn-chart-asset" data-asset="${escapeHtml(t.asset)}">Chart</button>
+                <button type="button" class="btn btn-ghost btn-xs btn-expand-trade" data-trade-id="${t.id}">
+                  ${isOpen ? "Weniger" : "KI"}
+                </button>
+              </div>
             </td>
           </tr>
           <tr class="reasoning-row ${isOpen ? "" : "hidden"}" data-trade-detail="${t.id}">
@@ -400,6 +499,7 @@
     const sides = data.by_side || [];
     const drag = data.cost_drag || {};
     const reviews = data.daily_reviews || [];
+    const pal = chartPalette();
 
     $("cost-drag-pill").textContent = `Gebühren+Slippage: ${fmtUsd(drag.total_usd || 0)}`;
 
@@ -417,7 +517,6 @@
       )
       .join("");
 
-    // Class PnL Bar Chart
     const canvas = $("class-chart");
     if (canvas && typeof Chart !== "undefined") {
       const labels = classes.map((c) => c.category);
@@ -447,10 +546,10 @@
             maintainAspectRatio: false,
             plugins: { legend: { display: false } },
             scales: {
-              x: { grid: { display: false }, ticks: { color: "#94a3b8", font: { size: 11 } } },
+              x: { grid: { display: false }, ticks: { color: pal.tick, font: { size: 11 } } },
               y: {
-                grid: { color: "rgba(148, 163, 184, 0.08)" },
-                ticks: { color: "#94a3b8", font: { size: 11 }, callback: (v) => `$${v}` },
+                grid: { color: pal.grid },
+                ticks: { color: pal.tick, font: { size: 11 }, callback: (v) => `$${v}` },
               },
             },
           },
@@ -458,7 +557,6 @@
       }
     }
 
-    // Long vs Short Cards
     $("analytics-side-cards").innerHTML = sides
       .map(
         (s) => `
@@ -474,7 +572,6 @@
       )
       .join("");
 
-    // Active Lessons Learned (from newest review)
     const lessonsContainer = $("active-lessons-list");
     if (reviews.length > 0 && Array.isArray(reviews[0].lessons_learned) && reviews[0].lessons_learned.length > 0) {
       lessonsContainer.innerHTML = reviews[0].lessons_learned
@@ -490,7 +587,6 @@
       lessonsContainer.innerHTML = `<div class="rounded-lg border border-slate-800 bg-slate-900/50 p-3 text-slate-400">Noch keine täglichen Lessons Learned vorhanden.</div>`;
     }
 
-    // Review History
     const revList = $("reviews-history-list");
     if (!reviews.length) {
       revList.innerHTML = `<div class="text-xs text-slate-400">Das erste tägliche Fehler-Review wird um 23:55 Uhr erzeugt (oder manuell über den Button oben).</div>`;
@@ -535,6 +631,20 @@
         const rsiCls = a.rsi_14_1h > 68 ? "text-rose-400 font-semibold" : a.rsi_14_1h < 32 && a.rsi_14_1h !== null ? "text-emerald-400 font-semibold" : "text-slate-300";
         const vol = a.volume_ratio_1h !== null && a.volume_ratio_1h !== undefined ? `${Number(a.volume_ratio_1h).toFixed(2)}x` : "—";
         const volCls = a.volume_ratio_1h > 1.5 ? "text-amber-300 font-semibold" : "text-slate-300";
+
+        const sigTags = [];
+        if (a.macd_cross_1h) {
+          sigTags.push(`<span class="status-pill ${a.macd_cross_1h === "BULLISH" ? "status-ok" : "status-danger"} text-[10px]">MACD ${a.macd_cross_1h}</span>`);
+        } else if (a.macd_hist_1h !== null && a.macd_hist_1h !== undefined) {
+          sigTags.push(`<span class="meta-chip mono-num text-[10px]">MACD ${Number(a.macd_hist_1h) >= 0 ? "+" : ""}${Number(a.macd_hist_1h).toFixed(2)}</span>`);
+        }
+        if (a.bb_squeeze_1h) {
+          sigTags.push(`<span class="status-pill status-warn text-[10px]">BB-Squeeze</span>`);
+        }
+        if (a.earnings_blackout) {
+          sigTags.push(`<span class="status-pill status-danger text-[10px]">Earnings-Sperre</span>`);
+        }
+
         return `
           <tr class="data-row">
             <td>
@@ -546,12 +656,18 @@
             <td class="mono-num font-medium text-slate-100">${fmtPrice(a.price_usd)}</td>
             <td class="mono-num ${pnlColor(a.change_1h_pct)}">${fmtPct(a.change_1h_pct)}</td>
             <td class="mono-num ${rsiCls}">${rsi}</td>
-            <td class="mono-num text-slate-300">${fmtPrice(a.atr_14_1h)}</td>
-            <td class="mono-num ${volCls}">${vol}</td>
+            <td class="mono-num text-slate-300">
+              <div>${fmtPrice(a.atr_14_1h)}</div>
+              <div class="text-[11px] ${volCls}">${vol}</div>
+            </td>
+            <td><div class="flex flex-wrap gap-1">${sigTags.join("") || "—"}</div></td>
             <td class="mono-num text-[11px] text-slate-400">
               ${fmtPrice(a.ema_20_1h)} / ${fmtPrice(a.ema_50_1h)} / ${fmtPrice(a.ema_200_1h)}
             </td>
             <td class="mono-num text-slate-300">${a.news_24h || 0}</td>
+            <td class="text-right">
+              <button type="button" class="btn btn-ghost btn-xs btn-chart-asset" data-asset="${escapeHtml(a.asset)}">Chart</button>
+            </td>
           </tr>
         `;
       })
@@ -626,6 +742,132 @@
       .join("");
   }
 
+  async function openChartModal(asset) {
+    const modal = $("modal-chart");
+    $("modal-chart-title").textContent = `Kurschart (1h): ${asset}`;
+    $("modal-chart-sub").textContent = "Lade historische Kursdaten…";
+    $("modal-chart-levels").innerHTML = "";
+    modal.classList.remove("hidden");
+
+    try {
+      const data = await apiGet(`api/chart/${encodeURIComponent(asset).replace(/%2F/g, "/")}`);
+      const bars = data.bars || [];
+      $("modal-chart-sub").textContent = `${data.name || asset} (${data.asset_class || ""}) · Aktuell: ${fmtPrice(data.price_usd)} · ${bars.length} 1h-Kerzen`;
+
+      const labels = bars.map((b) => fmtDate(b.t));
+      const closes = bars.map((b) => b.c);
+      const ema20 = bars.map((b) => b.ema_20);
+      const ema50 = bars.map((b) => b.ema_50);
+      const datasets = [
+        {
+          label: "Kurs (USD)",
+          data: closes,
+          borderColor: "#10b981",
+          backgroundColor: "rgba(16, 185, 129, 0.10)",
+          borderWidth: 2,
+          fill: true,
+          tension: 0.2,
+          pointRadius: 0,
+        },
+        {
+          label: "EMA 20",
+          data: ema20,
+          borderColor: "#38bdf8",
+          borderWidth: 1.4,
+          fill: false,
+          tension: 0.2,
+          pointRadius: 0,
+        },
+        {
+          label: "EMA 50",
+          data: ema50,
+          borderColor: "#f59e0b",
+          borderWidth: 1.4,
+          fill: false,
+          tension: 0.2,
+          pointRadius: 0,
+        },
+      ];
+
+      const levelsHtml = [];
+      const refPos = data.open_position || (data.recent_trades && data.recent_trades[0]) || null;
+      if (refPos && bars.length) {
+        const makeLine = (label, val, color) => ({
+          label,
+          data: bars.map(() => val),
+          borderColor: color,
+          borderWidth: 1.3,
+          borderDash: [5, 4],
+          fill: false,
+          pointRadius: 0,
+        });
+        if (refPos.entry_price) {
+          datasets.push(makeLine(`Entry (${fmtPrice(refPos.entry_price)})`, refPos.entry_price, "#94a3b8"));
+          levelsHtml.push(`<span class="meta-chip mono-num">Entry: ${fmtPrice(refPos.entry_price)}</span>`);
+        }
+        if (refPos.stop_loss) {
+          datasets.push(makeLine(`Stop-Loss (${fmtPrice(refPos.stop_loss)})`, refPos.stop_loss, "#f43f5e"));
+          levelsHtml.push(`<span class="status-pill status-danger mono-num">SL: ${fmtPrice(refPos.stop_loss)}</span>`);
+        }
+        if (refPos.take_profit) {
+          datasets.push(makeLine(`Take-Profit (${fmtPrice(refPos.take_profit)})`, refPos.take_profit, "#10b981"));
+          levelsHtml.push(`<span class="status-pill status-ok mono-num">TP: ${fmtPrice(refPos.take_profit)}</span>`);
+        }
+      }
+      $("modal-chart-levels").innerHTML = levelsHtml.join("");
+
+      const canvas = $("asset-detail-chart");
+      const pal = chartPalette();
+      if (state.detailChart) {
+        state.detailChart.destroy();
+      }
+      state.detailChart = new Chart(canvas, {
+        type: "line",
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: { labels: { color: pal.tick, font: { size: 11 } } },
+            tooltip: {
+              backgroundColor: pal.tooltipBg,
+              borderColor: pal.tooltipBorder,
+              borderWidth: 1,
+              titleColor: pal.tooltipTitle,
+              bodyColor: pal.tooltipBody,
+            },
+          },
+          scales: {
+            x: {
+              grid: { color: pal.grid },
+              ticks: { color: pal.tick, maxTicksLimit: 8, font: { size: 11 } },
+            },
+            y: {
+              grid: { color: pal.grid },
+              ticks: { color: pal.tick, font: { size: 11 } },
+            },
+          },
+        },
+      });
+    } catch (err) {
+      $("modal-chart-sub").textContent = `Fehler beim Laden: ${err.message}`;
+    }
+  }
+
+  function openSlTpModal(posId) {
+    const pos = state.positions.find((p) => p.id === posId);
+    if (!pos) return;
+    $("sltp-pos-id").value = String(pos.id);
+    $("sltp-context").innerHTML = `
+      <div><strong>${escapeHtml(pos.asset)}</strong> (${escapeHtml(pos.side)} · ${Number(pos.leverage).toFixed(1)}x)</div>
+      <div class="mono-num mt-1">Aktuell: ${fmtPrice(pos.current_price)} · Entry: ${fmtPrice(pos.entry_price)} · Liq: ${fmtPrice(pos.liquidation_price)}</div>
+    `;
+    $("input-stop-loss").value = String(pos.stop_loss);
+    $("input-take-profit").value = String(pos.take_profit);
+    $("modal-sltp").classList.remove("hidden");
+  }
+
   async function refreshAll() {
     try {
       const [dash, posData, tradeData, analyticsData, uniData, cyclesData, newsData] =
@@ -654,6 +896,10 @@
   }
 
   function bindEvents() {
+    $("btn-toggle-theme").addEventListener("click", () => {
+      applyTheme(state.theme === "dark" ? "light" : "dark");
+    });
+
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const tab = btn.dataset.tab;
@@ -670,39 +916,94 @@
     $("filter-history-side").addEventListener("change", renderTrades);
     $("filter-universe-class").addEventListener("change", renderUniverse);
 
-    // Event delegation for expandable AI reasoning rows
-    $("open-positions-body").addEventListener("click", (ev) => {
-      const btn = ev.target.closest(".btn-expand-pos");
-      if (!btn) return;
-      const id = Number(btn.dataset.posId);
-      if (state.expandedPositionIds.has(id)) {
-        state.expandedPositionIds.delete(id);
-      } else {
-        state.expandedPositionIds.add(id);
+    // Global delegated click handlers for charts, SL/TP modal, manual close & reasoning toggles
+    document.body.addEventListener("click", async (ev) => {
+      const chartBtn = ev.target.closest(".btn-chart-asset");
+      if (chartBtn) {
+        openChartModal(chartBtn.dataset.asset);
+        return;
       }
-      const detail = document.querySelector(`[data-pos-detail="${id}"]`);
-      if (detail) detail.classList.toggle("hidden");
-      btn.textContent = state.expandedPositionIds.has(id) ? "Ausblenden" : "Begründung";
+
+      const slBtn = ev.target.closest(".btn-edit-sltp");
+      if (slBtn) {
+        openSlTpModal(Number(slBtn.dataset.posId));
+        return;
+      }
+
+      const closeBtn = ev.target.closest(".btn-close-pos");
+      if (closeBtn) {
+        const posId = Number(closeBtn.dataset.posId);
+        const asset = closeBtn.dataset.asset;
+        closeBtn.disabled = true;
+        try {
+          const res = await apiSend(`api/positions/${posId}/close`, "POST");
+          showToast(`${asset} manuell geschlossen (${fmtUsd(res.net_pnl_usd, true)}).`);
+          await refreshAll();
+        } catch (err) {
+          showToast(`Schließen fehlgeschlagen: ${err.message}`, true);
+          closeBtn.disabled = false;
+        }
+        return;
+      }
+
+      const expPosBtn = ev.target.closest(".btn-expand-pos");
+      if (expPosBtn) {
+        const id = Number(expPosBtn.dataset.posId);
+        if (state.expandedPositionIds.has(id)) state.expandedPositionIds.delete(id);
+        else state.expandedPositionIds.add(id);
+        const detail = document.querySelector(`[data-pos-detail="${id}"]`);
+        if (detail) detail.classList.toggle("hidden");
+        expPosBtn.textContent = state.expandedPositionIds.has(id) ? "Weniger" : "KI";
+        return;
+      }
+
+      const expTradeBtn = ev.target.closest(".btn-expand-trade");
+      if (expTradeBtn) {
+        const id = Number(expTradeBtn.dataset.tradeId);
+        if (state.expandedTradeIds.has(id)) state.expandedTradeIds.delete(id);
+        else state.expandedTradeIds.add(id);
+        const detail = document.querySelector(`[data-trade-detail="${id}"]`);
+        if (detail) detail.classList.toggle("hidden");
+        expTradeBtn.textContent = state.expandedTradeIds.has(id) ? "Weniger" : "KI";
+      }
     });
 
-    $("trades-history-body").addEventListener("click", (ev) => {
-      const btn = ev.target.closest(".btn-expand-trade");
-      if (!btn) return;
-      const id = Number(btn.dataset.tradeId);
-      if (state.expandedTradeIds.has(id)) {
-        state.expandedTradeIds.delete(id);
-      } else {
-        state.expandedTradeIds.add(id);
+    $("btn-close-chart-modal").addEventListener("click", () => {
+      $("modal-chart").classList.add("hidden");
+    });
+    $("modal-chart").addEventListener("click", (ev) => {
+      if (ev.target === $("modal-chart")) $("modal-chart").classList.add("hidden");
+    });
+
+    $("btn-close-sltp-modal").addEventListener("click", () => {
+      $("modal-sltp").classList.add("hidden");
+    });
+    $("modal-sltp").addEventListener("click", (ev) => {
+      if (ev.target === $("modal-sltp")) $("modal-sltp").classList.add("hidden");
+    });
+
+    $("form-sltp").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const posId = Number($("sltp-pos-id").value);
+      const sl = Number($("input-stop-loss").value);
+      const tp = Number($("input-take-profit").value);
+      try {
+        const res = await apiSend(`api/positions/${posId}/sl-tp`, "PATCH", {
+          stop_loss: sl,
+          take_profit: tp,
+        });
+        $("modal-sltp").classList.add("hidden");
+        showToast(`${res.asset}: SL=${fmtPrice(res.stop_loss)}, TP=${fmtPrice(res.take_profit)} gespeichert.`);
+        await refreshAll();
+      } catch (err) {
+        showToast(`SL/TP-Fehler: ${err.message}`, true);
       }
-      const detail = document.querySelector(`[data-trade-detail="${id}"]`);
-      if (detail) detail.classList.toggle("hidden");
-      btn.textContent = state.expandedTradeIds.has(id) ? "Ausblenden" : "Begründung";
     });
 
     $("btn-toggle-pause").addEventListener("click", async () => {
       const endpoint = state.isPaused ? "api/control/resume" : "api/control/pause";
       try {
-        const res = await apiPost(endpoint);
+        const res = await apiSend(endpoint, "POST");
         showToast(res.paused ? "Simulation pausiert." : "Simulation fortgesetzt.");
         await refreshAll();
       } catch (err) {
@@ -716,7 +1017,7 @@
       const prev = btn.textContent;
       btn.textContent = "Analysiere Märkte…";
       try {
-        const res = await apiPost("api/control/run-cycle");
+        const res = await apiSend("api/control/run-cycle", "POST");
         showToast(`Zyklus abgeschlossen (${res.status || "OK"}).`);
         await refreshAll();
       } catch (err) {
@@ -731,7 +1032,7 @@
       const btn = $("btn-run-review");
       btn.disabled = true;
       try {
-        const res = await apiPost("api/control/run-review");
+        const res = await apiSend("api/control/run-review", "POST");
         showToast(`Tages-Review: ${res.status || "OK"}`);
         await refreshAll();
       } catch (err) {
@@ -743,6 +1044,11 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    let saved = "dark";
+    try {
+      saved = localStorage.getItem(THEME_STORAGE_KEY) || "dark";
+    } catch (_) {}
+    applyTheme(saved);
     bindEvents();
     refreshAll();
     setInterval(refreshAll, 15000);

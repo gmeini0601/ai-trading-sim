@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Trading Sim — KI-Paper-Trading-Dashboard</title>
-  <meta name="description" content="Vollautomatische Multi-Asset KI-Paper-Trading-Simulation mit Google Gemini Pro, Risikomanagement und Home Assistant Ingress Dashboard." />
+  <title>AI Trading Sim v1.1 — KI-Paper-Trading-Dashboard</title>
+  <meta name="description" content="Vollautomatische Multi-Asset KI-Paper-Trading-Simulation mit Google Gemini Pro, Trailing-Stop, Makro-Regime, HA-Sensoren und Ingress-Dashboard." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23059669'/%3E%3Cpath d='M6 21l6-6 4 4 10-10' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="static/tailwind.css" />
   <link rel="stylesheet" href="static/styles.css" />
   <script defer src="static/vendor/chart.umd.min.js"></script>
@@ -14,12 +15,13 @@
   <div class="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8">
 
     <!-- Top Header & Control Bar -->
-    <header class="surface-card mb-5 flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
+    <header class="surface-card mb-4 flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
       <div class="flex flex-col gap-1.5">
-        <div class="flex flex-wrap items-center gap-3">
+        <div class="flex flex-wrap items-center gap-2.5">
           <h1 class="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
             AI Trading Sim
           </h1>
+          <span class="meta-chip mono-num text-xs">v1.1.0</span>
           <span id="status-badge" class="status-pill status-neutral">Initialisiere…</span>
           <span id="sim-day-badge" class="meta-chip mono-num">Tag 1 / 30</span>
           <span id="model-badge" class="meta-chip hidden sm:inline-flex">Gemini Pro</span>
@@ -31,7 +33,10 @@
         </p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="btn-toggle-theme" type="button" class="btn btn-ghost" aria-label="Helle oder dunkle Ansicht umschalten">
+          Helle Ansicht
+        </button>
         <button id="btn-toggle-pause" type="button" class="btn btn-secondary" data-paused="false">
           Simulation pausieren
         </button>
@@ -47,7 +52,24 @@
       </div>
     </header>
 
-    <!-- System / Setup Warning Banner (shown only if API key missing, Circuit Breaker active, or Cost Cap hit) -->
+    <!-- Macro Regime & Risk Guard Strip -->
+    <section aria-label="Makro-Regime und Schutzfunktionen" class="surface-card mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span class="font-semibold uppercase tracking-wide text-slate-400">Makro-Regime:</span>
+        <span id="macro-regime-badge" class="status-pill status-neutral">NEUTRAL</span>
+        <span id="macro-vix" class="meta-chip mono-num">VIX: —</span>
+        <span id="macro-dxy" class="meta-chip mono-num">DXY: —</span>
+        <span id="macro-fng" class="meta-chip mono-num">Crypto F&amp;G: —</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="guard-trailing" class="meta-chip">Trailing-Stop: Aktiv</span>
+        <span id="guard-cluster" class="meta-chip mono-num">Klumpen-Limit: 2</span>
+        <span id="guard-earnings" class="meta-chip mono-num">Earnings-Schutz: 48h</span>
+        <span id="guard-ha" class="meta-chip">HA-Sensoren: Bereit</span>
+      </div>
+    </section>
+
+    <!-- System / Setup Warning Banner -->
     <div id="alert-banner" class="alert-banner mb-5 hidden" role="status"></div>
 
     <!-- Primary KPI Strip (6 Metrics) -->
@@ -79,13 +101,13 @@
       <article class="surface-card kpi-card p-4">
         <div class="kpi-label">Sharpe / Max-Drawdown</div>
         <div id="kpi-sharpe-dd" class="kpi-value mono-num">0.00 / 0.00%</div>
-        <div class="kpi-sub">Risikoadjustierte Rendite & Peak-Trough</div>
+        <div class="kpi-sub">Risikoadjustierte Rendite &amp; Peak-Trough</div>
       </article>
 
       <article class="surface-card kpi-card p-4">
         <div class="kpi-label">API-Kosten (Heute / Monat)</div>
         <div id="kpi-api-cost" class="kpi-value mono-num">0.00 € / 0.00 €</div>
-        <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+        <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800 theme-bar-track">
           <div id="kpi-api-bar" class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: 0%"></div>
         </div>
         <div id="kpi-api-sub" class="kpi-sub mono-num mt-1">Tageslimit: 1.50 €</div>
@@ -135,7 +157,7 @@
         <div class="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5 sm:px-5">
           <div>
             <h2 class="text-base font-semibold text-slate-100">Offene Positionen</h2>
-            <p class="text-xs text-slate-400">Live-Überwachung alle 60s auf Stop-Loss, Take-Profit &amp; Liquidation · Klicken für KI-Begründung</p>
+            <p class="text-xs text-slate-400">Live-Überwachung alle 60s (inkl. Break-Even &amp; ATR-Trailing) · Direkte Steuerung &amp; Chart-Ansicht</p>
           </div>
           <span id="open-positions-count" class="meta-chip mono-num">0 / 5 aktiv</span>
         </div>
@@ -151,7 +173,7 @@
                 <th>SL / TP / Liq.</th>
                 <th>Unreal. PnL</th>
                 <th>Konfidenz</th>
-                <th class="text-right">KI-Begründung</th>
+                <th class="text-right">Aktionen</th>
               </tr>
             </thead>
             <tbody id="open-positions-body">
@@ -170,7 +192,7 @@
         <div class="flex flex-col gap-3 border-b border-slate-800/80 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <div>
             <h2 class="text-base font-semibold text-slate-100">Abgeschlossene Trades</h2>
-            <p class="text-xs text-slate-400">Inklusive 0,10% Gebühr &amp; 0,02% Slippage pro Ausführung sowie vollständiger KI-Begründung</p>
+            <p class="text-xs text-slate-400">Inklusive 0,10% Gebühr &amp; 0,02% Slippage pro Ausführung, Kurschart &amp; KI-Begründung</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <select id="filter-history-class" class="filter-select" aria-label="Asset-Klasse filtern">
@@ -199,7 +221,7 @@
                 <th>Gebühren + Slip.</th>
                 <th>Netto-PnL</th>
                 <th>Grund</th>
-                <th class="text-right">KI-Begründung</th>
+                <th class="text-right">Details</th>
               </tr>
             </thead>
             <tbody id="trades-history-body">
@@ -276,7 +298,7 @@
         <div class="flex flex-col gap-3 border-b border-slate-800/80 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <div>
             <h2 class="text-base font-semibold text-slate-100">Asset-Universum (32 liquide Werte)</h2>
-            <p class="text-xs text-slate-400">Indikatoren auf 1h-Basis (inkl. EUR→USD Umrechnung für RHM.DE &amp; SAP.DE) · Handelszeiten automatisch geprüft</p>
+            <p class="text-xs text-slate-400">1h-Indikatoren (RSI, ATR, Vol-Ratio, MACD, Bollinger-Squeeze, EMA 20/50/200) · Earnings-Schutz &amp; Kurschart</p>
           </div>
           <select id="filter-universe-class" class="filter-select" aria-label="Universum Klasse filtern">
             <option value="ALL">Alle 32 Assets</option>
@@ -296,10 +318,11 @@
                 <th>Kurs (USD)</th>
                 <th>1h %</th>
                 <th>RSI (14)</th>
-                <th>ATR (14)</th>
-                <th>Vol-Ratio</th>
+                <th>ATR / Vol</th>
+                <th>Signale (MACD/BB)</th>
                 <th>EMA 20 / 50 / 200</th>
-                <th>News (24h)</th>
+                <th>News</th>
+                <th class="text-right">Chart</th>
               </tr>
             </thead>
             <tbody id="universe-body"></tbody>
@@ -311,7 +334,7 @@
         <div class="surface-card overflow-hidden">
           <div class="border-b border-slate-800/80 px-4 py-3.5 sm:px-5">
             <h2 class="text-base font-semibold text-slate-100">KI-Zyklen &amp; Risikoprüfung</h2>
-            <p class="text-xs text-slate-400">Alle 20-Minuten-Durchläufe inkl. HOLD, abgelehnter Regelverstöße &amp; API-Tokenkosten</p>
+            <p class="text-xs text-slate-400">Alle 20-Minuten-Durchläufe inkl. HOLD, UPDATE_SL_TP, abgelehnter Regelverstöße &amp; API-Kosten</p>
           </div>
           <div id="cycles-list" class="max-h-[440px] divide-y divide-slate-800/70 overflow-y-auto"></div>
         </div>
@@ -325,6 +348,48 @@
         </div>
       </div>
     </section>
+
+    <!-- MODAL: ASSET / TRADE PRICE CHART -->
+    <div id="modal-chart" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-chart-title">
+      <div class="surface-card modal-panel w-full max-w-4xl p-5">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+          <div>
+            <h3 id="modal-chart-title" class="text-base font-semibold text-slate-100">Kursverlauf (1h)</h3>
+            <p id="modal-chart-sub" class="text-xs text-slate-400">Lade historische 1h-Daten…</p>
+          </div>
+          <button id="btn-close-chart-modal" type="button" class="btn btn-ghost text-xs">Schließen</button>
+        </div>
+        <div class="relative h-[320px] w-full sm:h-[360px]">
+          <canvas id="asset-detail-chart"></canvas>
+        </div>
+        <div id="modal-chart-levels" class="mt-3 flex flex-wrap gap-2 text-xs"></div>
+      </div>
+    </div>
+
+    <!-- MODAL: EDIT SL / TP -->
+    <div id="modal-sltp" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-sltp-title">
+      <div class="surface-card modal-panel w-full max-w-md p-5">
+        <div class="mb-3 flex items-center justify-between border-b border-slate-800/80 pb-3">
+          <h3 id="modal-sltp-title" class="text-base font-semibold text-slate-100">Stop-Loss &amp; Take-Profit anpassen</h3>
+          <button id="btn-close-sltp-modal" type="button" class="btn btn-ghost text-xs">Abbrechen</button>
+        </div>
+        <form id="form-sltp" class="space-y-3.5 text-xs">
+          <input type="hidden" id="sltp-pos-id" />
+          <div id="sltp-context" class="rounded-lg border border-slate-800 bg-slate-900/50 p-3 text-slate-300"></div>
+          <div>
+            <label for="input-stop-loss" class="mb-1 block font-semibold text-slate-200">Neuer Stop-Loss (USD)</label>
+            <input id="input-stop-loss" type="number" step="any" required class="filter-select mono-num w-full py-2" />
+          </div>
+          <div>
+            <label for="input-take-profit" class="mb-1 block font-semibold text-slate-200">Neuer Take-Profit (USD)</label>
+            <input id="input-take-profit" type="number" step="any" required class="filter-select mono-num w-full py-2" />
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="submit" class="btn btn-primary">Änderung speichern</button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <!-- Toast Notification -->
     <div id="toast" class="toast hidden" role="alert"></div>

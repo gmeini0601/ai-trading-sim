@@ -20,7 +20,8 @@ from app.market_data import MarketDataService
 from app.news import NewsAggregator
 from app.screener import build_shortlist
 from app.settings import Settings
-from app.trading_engine import TradingEngine, calc_unrealized_pnl
+from app.trading_engine import TRADFI_ASSET_CLASSES, TradingEngine, calc_unrealized_pnl
+from app.universe import is_market_open
 
 logger = logging.getLogger(__name__)
 
@@ -213,12 +214,23 @@ class TradingScheduler:
 
                 open_positions = self.db.get_open_positions()
                 for pos in open_positions:
-                    px = spots.get(pos["asset"]) or float(pos["current_price"])
+                    sym = pos["asset"]
+                    px = spots.get(sym) or float(pos["current_price"])
                     pos["current_price"] = px
                     pos["unrealized_pnl_usd"] = round(
                         calc_unrealized_pnl(pos["side"], float(pos["entry_price"]), float(px), float(pos["quantity"])),
                         2,
                     )
+                    snap = snapshots.get(sym)
+                    if snap is not None and snap.get("market_open") is not None:
+                        m_open = bool(snap["market_open"])
+                        m_reason = str(snap.get("market_note") or "")
+                    else:
+                        m_open, m_reason = is_market_open(sym)
+                    pos["market_open"] = m_open
+                    pos["market_status_reason"] = m_reason
+                    if (not m_open) and str(pos.get("asset_class", "")).upper() in TRADFI_ASSET_CLASSES:
+                        pos["market_status_note"] = "[MARKT GESCHLOSSEN - KEINE SL/TP-ÄNDERUNG MÖGLICH]"
 
                 summary = self.engine.get_portfolio_summary(spots)
                 unseen_by_asset, unseen_hashes = self.news.get_unseen_news_by_asset(hours=24)
@@ -349,6 +361,34 @@ class TradingScheduler:
                 usage = ai_result["usage"]
                 model_used = ai_result["model_used"]
 
+                open_by_asset = {p["asset"]: p for p in open_positions}
+                filtered_decisions: list[dict[str, Any]] = []
+                for dec in decisions:
+                    act = str(dec.get("action", "")).upper().strip()
+                    sym = str(dec.get("asset", "")).strip()
+                    if act == "UPDATE_SL_TP":
+                        pos_ref = open_by_asset.get(sym)
+                        spec_ref = self.engine.asset_map.get(sym)
+                        asset_cls = str(
+                            (pos_ref or {}).get("asset_class")
+                            or (spec_ref.asset_class if spec_ref else "")
+                        ).upper()
+                        if asset_cls in TRADFI_ASSET_CLASSES:
+                            snap_ref = snapshots.get(sym)
+                            if snap_ref is not None and snap_ref.get("market_open") is not None:
+                                m_open = bool(snap_ref["market_open"])
+                                m_reason = str(snap_ref.get("market_note") or "Markt geschlossen")
+                            else:
+                                m_open, m_reason = is_market_open(sym)
+                            if not m_open:
+                                logger.info(
+                                    "UPDATE_SL_TP für %s vor Ausführung verworfen (%s)",
+                                    sym,
+                                    m_reason,
+                                )
+                                continue
+                    filtered_decisions.append(dec)
+
                 cycle_id = self._insert_cycle_record(
                     timestamp=now_iso,
                     trigger_source=trigger_source,
@@ -364,7 +404,7 @@ class TradingScheduler:
                 )
 
                 executed, rejected = await self.engine.process_ai_decisions(
-                    decisions=decisions,
+                    decisions=filtered_decisions,
                     snapshots=snapshots,
                     cycle_id=cycle_id,
                 )

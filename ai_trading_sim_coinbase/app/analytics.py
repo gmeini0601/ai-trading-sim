@@ -27,31 +27,59 @@ def compute_max_drawdown_pct(equity_series: list[float]) -> float:
     return round(abs(max_dd), 2)
 
 
-def compute_sharpe_ratio(equity_series: list[float], trades: list[dict[str, Any]]) -> float:
+SHARPE_MIN_DAYS = 14
+SHARPE_INSUFFICIENT_DATA = "n/a (<14 Tage)"
+
+
+def compute_sharpe_ratio(
+    snapshots: list[dict[str, Any]] | list[float],
+    trades: list[dict[str, Any]] | None = None,
+    current_equity_usd: float | None = None,
+    is_crypto_only: bool = False,
+    min_days: int = SHARPE_MIN_DAYS,
+) -> float | str:
+    """
+    Compute annualized Sharpe ratio from daily closing equity returns.
+    Requires at least `min_days` (default 14) distinct UTC trading days;
+    returns "n/a (<14 Tage)" when fewer days are available.
+    """
+    daily_close: dict[str, float] = {}
+    for row in snapshots:
+        if isinstance(row, dict):
+            ts = str(row.get("timestamp") or "").strip()
+            day = ts[:10]
+            try:
+                eq = float(row.get("total_equity_usd") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if len(day) == 10 and eq > 0:
+                daily_close[day] = eq
+
+    if current_equity_usd is not None and current_equity_usd > 0 and daily_close:
+        today_utc = datetime.now(timezone.utc).date().isoformat()
+        daily_close[today_utc] = float(current_equity_usd)
+
+    if len(daily_close) < min_days:
+        return SHARPE_INSUFFICIENT_DATA
+
+    ordered_days = sorted(daily_close.keys())
+    daily_values = [daily_close[d] for d in ordered_days]
     returns: list[float] = []
-    if len(equity_series) >= 5:
-        for i in range(1, len(equity_series)):
-            prev = equity_series[i - 1]
-            curr = equity_series[i]
-            if prev > 0:
-                returns.append((curr - prev) / prev)
-        # Snapshots are hourly (~8760 hours/yr)
-        annual_factor = math.sqrt(8760.0)
-    elif len(trades) >= 3:
-        for t in trades:
-            rom = float(t.get("return_on_margin_pct", 0.0)) / 100.0
-            returns.append(rom)
-        annual_factor = math.sqrt(252.0)
-    else:
-        return 0.0
+    for i in range(1, len(daily_values)):
+        prev = daily_values[i - 1]
+        curr = daily_values[i]
+        if prev > 0:
+            returns.append((curr - prev) / prev)
 
     if len(returns) < 2:
-        return 0.0
+        return SHARPE_INSUFFICIENT_DATA
+
     mean_r = sum(returns) / len(returns)
     variance = sum((r - mean_r) ** 2 for r in returns) / (len(returns) - 1)
     std_r = math.sqrt(variance)
     if std_r <= 1e-9:
         return 0.0
+    annual_factor = math.sqrt(365.0) if is_crypto_only else math.sqrt(252.0)
     sharpe = (mean_r / std_r) * annual_factor
     return round(max(-99.0, min(99.0, sharpe)), 2)
 
@@ -184,7 +212,16 @@ class AnalyticsService:
         equity_series = [float(s["total_equity_usd"]) for s in snapshots]
         equity_series.append(float(summary["total_equity_usd"]))
         max_drawdown_pct = compute_max_drawdown_pct(equity_series)
-        sharpe_ratio = compute_sharpe_ratio(equity_series, trades)
+        is_crypto_only = (
+            self.settings.trading_profile == "coinbase_spot"
+            or self.settings.spot_long_only
+        )
+        sharpe_ratio = compute_sharpe_ratio(
+            snapshots,
+            trades,
+            current_equity_usd=float(summary["total_equity_usd"]),
+            is_crypto_only=is_crypto_only,
+        )
 
         cost_breakdown = self.db.get_api_costs_breakdown()
         api_cost_today = round(float(cost_breakdown["total_today_eur"]), 4)

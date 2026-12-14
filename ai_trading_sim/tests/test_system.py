@@ -227,17 +227,21 @@ async def test_trading_engine_cluster_earnings_trailing_and_update_sl_tp(tmp_pat
     assert "Klumpenrisiko" in rej[0]["reason"]
     assert "Earnings-Schutz" in rej[1]["reason"]
 
-    # 2. AI UPDATE_SL_TP anti-widening guard & valid raise
+    # 2. AI UPDATE_SL_TP anti-widening, cost-break-even guard & valid raise above cost-BE
+    snaps["BTC/USDT"]["price_usd"] = 102.0
     up_orders = [
         {"action": "UPDATE_SL_TP", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": 94.0, "take_profit": 125.0, "confidence": 80, "reasoning": "Illegal widen"},
-        {"action": "UPDATE_SL_TP", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": 98.0, "take_profit": 125.0, "confidence": 80, "reasoning": "Tighten SL"},
+        {"action": "UPDATE_SL_TP", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": 98.0, "take_profit": 125.0, "confidence": 80, "reasoning": "Sub-cost BE"},
+        {"action": "UPDATE_SL_TP", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": 100.5, "take_profit": 125.0, "confidence": 80, "reasoning": "Above cost BE"},
     ]
     exe_up, rej_up = await engine.process_ai_decisions(up_orders, snaps, cycle_id=2, now_utc=wed_open)
-    assert len(rej_up) == 1 and "Anti-Widening" in rej_up[0]["reason"]
-    assert len(exe_up) == 1 and exe_up[0]["stop_loss"] == 98.0
+    assert len(rej_up) == 2
+    assert "Anti-Widening" in rej_up[0]["reason"]
+    assert "Kosten-Break-Even-Schutz" in rej_up[1]["reason"]
+    assert len(exe_up) == 1 and exe_up[0]["stop_loss"] == 100.5
 
     # 3. Auto Break-Even & ATR Trailing-Stop on ETH/USDT (Entry=100, ATR=2.0 -> +2.2*ATR=104.4 -> trail SL=105.0 - 3.0=102.0)
-    await engine.monitor_positions({"BTC/USDT": 100.5, "ETH/USDT": 105.0}, now_utc=wed_open)
+    await engine.monitor_positions({"BTC/USDT": 101.0, "ETH/USDT": 105.0}, now_utc=wed_open)
     eth_pos = next(p for p in db.get_open_positions() if p["asset"] == "ETH/USDT")
     assert eth_pos["trailing_active"] == 1
     assert eth_pos["stop_loss"] == pytest.approx(102.0, abs=0.01)
@@ -250,9 +254,9 @@ async def test_trading_engine_cluster_earnings_trailing_and_update_sl_tp(tmp_pat
 
     # 4. Manual SL/TP update and manual close on BTC/USDT
     btc_pos = next(p for p in db.get_open_positions() if p["asset"] == "BTC/USDT")
-    upd = await engine.manual_update_sl_tp(btc_pos["id"], 99.0, 118.0, current_price=100.5)
+    upd = await engine.manual_update_sl_tp(btc_pos["id"], 99.0, 118.0, current_price=101.0)
     assert upd["stop_loss"] == 99.0
-    mclose = await engine.manual_close_position(btc_pos["id"], exit_price=101.0)
+    mclose = await engine.manual_close_position(btc_pos["id"], exit_price=101.5)
     assert mclose["close_reason"] == "MANUAL_CLOSE"
     db.close()
 
@@ -335,9 +339,9 @@ def test_fastapi_v110_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.3.3"
+        assert h["version"] == "1.4.0"
 
-        static_resp = client.get("/static/app.js?v=1.3.3")
+        static_resp = client.get("/static/app.js?v=1.4.0")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 
@@ -525,6 +529,10 @@ async def test_x_social_fetcher_tagging_mapping_and_since_id(tmp_path: Path, mon
     settings.x_shared_cache_path = cache_file
     assert settings.x_poll_interval_minutes == 30
 
+    default_accounts = parse_x_accounts(settings.x_accounts)
+    assert default_accounts == ["tier10k", "whale_alert", "lookonchain", "glassnodealerts"]
+
+    settings.x_accounts = "tier10k,whale_alert,lookonchain,glassnodealerts,elonmusk,saylor,VitalikButerin,brian_armstrong"
     accounts = parse_x_accounts(settings.x_accounts)
     assert len(accounts) == 8
     assert accounts[0] == "tier10k"
@@ -725,13 +733,14 @@ async def test_coinbase_spot_hard_short_block_1x_margin_and_fees(tmp_path: Path,
     assert settings.trading_profile == "coinbase_spot"
     assert settings.spot_long_only is True
     assert settings.initial_capital_usd == 1000.0
-    assert settings.cycle_interval_minutes == 30
+    assert settings.cycle_interval_minutes == 60
+    assert settings.daily_api_cost_limit_eur == pytest.approx(0.80)
     assert settings.thinking_level == "MEDIUM"
     assert settings.max_position_equity_pct == pytest.approx(0.12)
     assert settings.fee_rate == pytest.approx(0.0040)
     assert settings.slippage_rate == pytest.approx(0.0005)
     assert settings.max_same_class_positions == 5
-    assert settings.risk_off_skip_empty is False
+    assert settings.risk_off_skip_empty is True
 
     cb_universe, cb_map = get_universe_for_profile("coinbase_spot")
     assert len(cb_universe) == 10
@@ -911,10 +920,490 @@ def test_config_exposes_gemini_api_key_in_options(tmp_path: Path):
     opt_keys = list(cfg["options"].keys())
     assert opt_keys[0] == "gemini_api_key"
     assert cfg["options"]["gemini_model"] == "gemini-3.8-flash"
+    assert cfg["options"]["x_accounts"] == "tier10k,whale_alert,lookonchain,glassnodealerts"
     assert set(opt_keys) == set(cfg["schema"].keys())
 
     candidates = AITrader(_make_settings(tmp_path))._model_candidates()
     assert "gemini-3.8-flash" in candidates
     assert "gemini-2.5-flash" in candidates
     assert "gemini-2.5-pro" not in candidates
+
+
+@pytest.mark.asyncio
+async def test_v140_min_tp_4x_roundtrip_cost_rejection(tmp_path: Path):
+    from app.universe import get_universe_for_profile
+
+    now_t = datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc)
+
+    # 1. Multi-Asset profile (0.10% fee + 0.02% slip -> 0.24% roundtrip -> min 4x TP = 0.96%)
+    ma_db = Database(tmp_path / "ma_min_tp.db")
+    ma_engine = TradingEngine(
+        ma_db,
+        initial_capital_usd=10000.0,
+        fee_rate=0.001,
+        slippage_rate=0.0002,
+    )
+    snaps = {
+        sym: {"asset": sym, "price_usd": 100.0, "earnings_blackout": False, "timeframes": {"1h": {"atr_14": 1.0}}}
+        for sym in ("BTC/USDT", "ETH/USDT")
+    }
+    bad_ma = [
+        {"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 1000.0, "leverage": 1.0, "stop_loss": 98.0, "take_profit": 100.90, "confidence": 80, "reasoning": "Too small TP long"},
+        {"action": "SELL_SHORT", "asset": "ETH/USDT", "margin_usd": 1000.0, "leverage": 1.0, "stop_loss": 102.0, "take_profit": 99.10, "confidence": 80, "reasoning": "Too small TP short"},
+    ]
+    exe_bad_ma, rej_bad_ma = await ma_engine.process_ai_decisions(bad_ma, snaps, cycle_id=1, now_utc=now_t)
+    assert len(exe_bad_ma) == 0
+    assert len(rej_bad_ma) == 2
+    assert all("4x Roundtrip-Kosten" in r["reason"] for r in rej_bad_ma)
+
+    ok_ma = [
+        {"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 1000.0, "leverage": 1.0, "stop_loss": 98.0, "take_profit": 101.5, "confidence": 82, "reasoning": "Valid TP long"},
+        {"action": "SELL_SHORT", "asset": "ETH/USDT", "margin_usd": 1000.0, "leverage": 1.0, "stop_loss": 102.0, "take_profit": 98.5, "confidence": 82, "reasoning": "Valid TP short"},
+    ]
+    exe_ok_ma, rej_ok_ma = await ma_engine.process_ai_decisions(ok_ma, snaps, cycle_id=2, now_utc=now_t)
+    assert len(exe_ok_ma) == 2 and len(rej_ok_ma) == 0
+    ma_db.close()
+
+    # 2. Coinbase Spot profile (0.40% fee + 0.05% slip -> 0.90% roundtrip -> min 4x TP = 3.60%)
+    _, cb_map = get_universe_for_profile("coinbase_spot")
+    cb_db = Database(tmp_path / "cb_min_tp.db")
+    cb_engine = TradingEngine(
+        cb_db,
+        initial_capital_usd=1000.0,
+        spot_long_only=True,
+        max_position_equity_pct=0.12,
+        fee_rate=0.0040,
+        slippage_rate=0.0005,
+        max_same_class_positions=5,
+        asset_map=cb_map,
+    )
+    exe_bad_cb, rej_bad_cb = await cb_engine.process_ai_decisions(
+        [{"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 97.0, "take_profit": 103.0, "confidence": 80, "reasoning": "TP +3% < 3.60%"}],
+        snaps,
+        cycle_id=1,
+        now_utc=now_t,
+    )
+    assert len(exe_bad_cb) == 0 and len(rej_bad_cb) == 1
+    assert "4x Roundtrip-Kosten" in rej_bad_cb[0]["reason"]
+
+    exe_ok_cb, rej_ok_cb = await cb_engine.process_ai_decisions(
+        [{"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 97.5, "take_profit": 104.5, "confidence": 84, "reasoning": "TP +4.5% valid"}],
+        snaps,
+        cycle_id=2,
+        now_utc=now_t,
+    )
+    assert len(exe_ok_cb) == 1 and len(rej_ok_cb) == 0
+    cb_db.close()
+
+
+@pytest.mark.asyncio
+async def test_v140_cost_break_even_guard_on_update_sl_tp(tmp_path: Path):
+    from app.universe import get_universe_for_profile
+
+    now_t = datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc)
+    _, cb_map = get_universe_for_profile("coinbase_spot")
+
+    # 1. LONG Cost-Break-Even guard (Coinbase Spot: entry ~ 100.05, BE offset = 0.010 -> ~101.0505)
+    cb_db = Database(tmp_path / "be_long.db")
+    cb_engine = TradingEngine(
+        cb_db,
+        initial_capital_usd=1000.0,
+        spot_long_only=True,
+        max_position_equity_pct=0.12,
+        fee_rate=0.0040,
+        slippage_rate=0.0005,
+        max_same_class_positions=5,
+        asset_map=cb_map,
+    )
+    snaps = {"BTC/USDT": {"asset": "BTC/USDT", "price_usd": 100.0, "earnings_blackout": False, "timeframes": {"1h": {"atr_14": 1.5}}}}
+    exe, rej = await cb_engine.process_ai_decisions(
+        [{"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 96.0, "take_profit": 106.0, "confidence": 85, "reasoning": "Open"}],
+        snaps,
+        cycle_id=1,
+        now_utc=now_t,
+    )
+    assert len(exe) == 1 and len(rej) == 0
+
+    pos = cb_db.get_open_positions()[0]
+    entry_px = float(pos["entry_price"])
+    cost_be = cb_engine.calc_cost_break_even_price("LONG", entry_px)
+    assert cost_be > entry_px
+
+    snaps["BTC/USDT"]["price_usd"] = 103.0
+    # Moving SL to 99.5 or gross 0% (entry_px) must be blocked; TP-only update with unchanged SL=96.0 must pass; SL >= cost_be must pass
+    up_orders = [
+        {"action": "UPDATE_SL_TP", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": 99.5, "take_profit": 106.0, "confidence": 80, "reasoning": "Bad sub-BE tighten"},
+        {"action": "UPDATE_SL_TP", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": entry_px, "take_profit": 106.0, "confidence": 80, "reasoning": "Gross BE trap"},
+        {"action": "UPDATE_SL_TP", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": 96.0, "take_profit": 108.0, "confidence": 80, "reasoning": "TP only update"},
+        {"action": "UPDATE_SL_TP", "asset": "BTC/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": round_price(cost_be + 0.5), "take_profit": 108.0, "confidence": 85, "reasoning": "Valid above cost BE"},
+    ]
+    exe_up, rej_up = await cb_engine.process_ai_decisions(up_orders, snaps, cycle_id=2, now_utc=now_t)
+    assert len(rej_up) == 2
+    assert all("Kosten-Break-Even-Schutz" in r["reason"] for r in rej_up)
+    assert len(exe_up) == 2
+    assert exe_up[0]["take_profit"] == 108.0 and exe_up[0]["stop_loss"] == 96.0
+    assert exe_up[1]["stop_loss"] == round_price(cost_be + 0.5)
+    cb_db.close()
+
+    # 2. SHORT Cost-Break-Even guard (Multi-Asset)
+    ma_db = Database(tmp_path / "be_short.db")
+    ma_engine = TradingEngine(ma_db, initial_capital_usd=10000.0, fee_rate=0.001, slippage_rate=0.0002)
+    ma_snaps = {"ETH/USDT": {"asset": "ETH/USDT", "price_usd": 100.0, "earnings_blackout": False, "timeframes": {"1h": {"atr_14": 1.5}}}}
+    exe_s, rej_s = await ma_engine.process_ai_decisions(
+        [{"action": "SELL_SHORT", "asset": "ETH/USDT", "margin_usd": 1000.0, "leverage": 1.0, "stop_loss": 103.0, "take_profit": 95.0, "confidence": 85, "reasoning": "Open short"}],
+        ma_snaps,
+        cycle_id=1,
+        now_utc=now_t,
+    )
+    assert len(exe_s) == 1 and len(rej_s) == 0
+
+    s_pos = ma_db.get_open_positions()[0]
+    s_entry = float(s_pos["entry_price"])
+    s_cost_be = ma_engine.calc_cost_break_even_price("SHORT", s_entry)
+    assert s_cost_be < s_entry
+
+    ma_snaps["ETH/USDT"]["price_usd"] = 97.5
+    s_updates = [
+        {"action": "UPDATE_SL_TP", "asset": "ETH/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": 100.0, "take_profit": 95.0, "confidence": 80, "reasoning": "Sub-cost BE short"},
+        {"action": "UPDATE_SL_TP", "asset": "ETH/USDT", "margin_usd": 0.0, "leverage": 1.0, "stop_loss": round_price(s_cost_be - 0.5), "take_profit": 95.0, "confidence": 85, "reasoning": "Valid below cost BE"},
+    ]
+    exe_su, rej_su = await ma_engine.process_ai_decisions(s_updates, ma_snaps, cycle_id=2, now_utc=now_t)
+    assert len(rej_su) == 1 and "Kosten-Break-Even-Schutz" in rej_su[0]["reason"]
+    assert len(exe_su) == 1 and exe_su[0]["stop_loss"] == round_price(s_cost_be - 0.5)
+    ma_db.close()
+
+
+@pytest.mark.asyncio
+async def test_v140_stop_loss_cooldown_240_minutes(tmp_path: Path):
+    from app.universe import get_universe_for_profile
+
+    _, cb_map = get_universe_for_profile("coinbase_spot")
+    db = Database(tmp_path / "sl_cooldown.db")
+    engine = TradingEngine(
+        db,
+        initial_capital_usd=1000.0,
+        spot_long_only=True,
+        max_position_equity_pct=0.12,
+        fee_rate=0.0040,
+        slippage_rate=0.0005,
+        max_same_class_positions=5,
+        asset_map=cb_map,
+        stop_loss_cooldown_minutes=240,
+    )
+    snaps = {
+        sym: {"asset": sym, "price_usd": 100.0, "earnings_blackout": False, "timeframes": {"1h": {"atr_14": 1.5}}}
+        for sym in ("ETH/USDT", "BTC/USDT")
+    }
+    t_open = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    exe_o, _ = await engine.process_ai_decisions(
+        [{"action": "BUY_LONG", "asset": "ETH/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 96.0, "take_profit": 106.0, "confidence": 80, "reasoning": "Entry"}],
+        snaps,
+        cycle_id=1,
+        now_utc=t_open,
+    )
+    assert len(exe_o) == 1
+
+    # Trigger STOP_LOSS via monitor_positions and verify persisted cooldown timestamp
+    closed = await engine.monitor_positions({"ETH/USDT": 95.0}, now_utc=t_open + timedelta(minutes=30))
+    assert len(closed) == 1 and closed[0]["close_reason"] == "STOP_LOSS"
+
+    sl_raw = db.get_state("stop_loss_cooldown:ETH/USDT")
+    assert sl_raw
+    sl_time = datetime.fromisoformat(sl_raw)
+    if sl_time.tzinfo is None:
+        sl_time = sl_time.replace(tzinfo=timezone.utc)
+
+    # 1. Re-entry on ETH/USDT at +120 min must be rejected by 240-min cooldown
+    exe_120, rej_120 = await engine.process_ai_decisions(
+        [{"action": "BUY_LONG", "asset": "ETH/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 96.0, "take_profit": 106.0, "confidence": 85, "reasoning": "Re-entry chase"}],
+        snaps,
+        cycle_id=2,
+        now_utc=sl_time + timedelta(minutes=120),
+    )
+    assert len(exe_120) == 0 and len(rej_120) == 1
+    assert "Stop-Loss-Cooldown" in rej_120[0]["reason"]
+
+    # 2. Different asset BTC/USDT at +10 min must be allowed
+    exe_btc, rej_btc = await engine.process_ai_decisions(
+        [{"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 96.0, "take_profit": 106.0, "confidence": 85, "reasoning": "Other asset OK"}],
+        snaps,
+        cycle_id=3,
+        now_utc=sl_time + timedelta(minutes=10),
+    )
+    assert len(exe_btc) == 1 and len(rej_btc) == 0
+
+    # 3. Re-entry on ETH/USDT at +241 min must succeed
+    exe_241, rej_241 = await engine.process_ai_decisions(
+        [{"action": "BUY_LONG", "asset": "ETH/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 96.0, "take_profit": 106.0, "confidence": 85, "reasoning": "After 4h cooldown"}],
+        snaps,
+        cycle_id=4,
+        now_utc=sl_time + timedelta(minutes=241),
+    )
+    assert len(exe_241) == 1 and len(rej_241) == 0
+    db.close()
+
+
+@pytest.mark.asyncio
+async def test_v140_daily_review_passes_spot_long_only_context_and_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.ai_trader import AITrader
+
+    captured: list[tuple[str, dict]] = []
+
+    def _fake_generate(self, system_instruction: str, user_payload_json: str, response_schema):
+        captured.append((system_instruction, json.loads(user_payload_json)))
+        return (
+            {
+                "summary": "Review summary",
+                "main_mistakes": [],
+                "best_decision": "Cash erhalten",
+                "x_social_feedback": "Neutral",
+                "lessons_learned": ["Kein Overtrading", "4h-Trend abwarten", "Keine Time-Stops"],
+            },
+            "gemini-3.8-flash",
+            None,
+        )
+
+    monkeypatch.setattr(AITrader, "_generate_structured_sync", _fake_generate)
+
+    # 1. Coinbase Spot (spot_long_only=True)
+    cb_settings = _make_settings(tmp_path)
+    cb_settings.trading_profile = "coinbase_spot"
+    cb_settings.spot_long_only = True
+    cb_settings.fee_rate = 0.0040
+    cb_settings.slippage_rate = 0.0005
+    cb_trader = AITrader(cb_settings)
+    await cb_trader.run_daily_review(
+        review_date="2026-12-14",
+        portfolio_summary={"total_equity_usd": 1000.0, "cash_usd": 1000.0},
+        trades_today=[],
+        open_positions=[],
+        cycles_today=[],
+        eurusd_rate=1.09,
+    )
+    sys_cb, payload_cb = captured[0]
+    assert payload_cb["trading_profile"] == "coinbase_spot"
+    assert payload_cb["spot_long_only"] is True
+    assert payload_cb["roundtrip_cost_pct"] == 0.9
+    assert payload_cb["allowed_sides"] == ["LONG"]
+    assert "NIEMALS Short-Trades" in sys_cb
+    assert "Time-Stops" in sys_cb
+
+    # 2. Multi-Asset (spot_long_only=False)
+    ma_settings = _make_settings(tmp_path)
+    ma_settings.trading_profile = "multi_asset"
+    ma_settings.spot_long_only = False
+    ma_settings.fee_rate = 0.0010
+    ma_settings.slippage_rate = 0.0002
+    ma_trader = AITrader(ma_settings)
+    await ma_trader.run_daily_review(
+        review_date="2026-12-14",
+        portfolio_summary={"total_equity_usd": 10000.0, "cash_usd": 10000.0},
+        trades_today=[],
+        open_positions=[],
+        cycles_today=[],
+        eurusd_rate=1.09,
+    )
+    _, payload_ma = captured[1]
+    assert payload_ma["trading_profile"] == "multi_asset"
+    assert payload_ma["spot_long_only"] is False
+    assert payload_ma["roundtrip_cost_pct"] == 0.24
+    assert payload_ma["allowed_sides"] == ["LONG", "SHORT"]
+
+
+@pytest.mark.asyncio
+async def test_v140_tradfi_closed_market_prompt_marker_and_update_sl_tp_filter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.ai_trader import AITrader
+
+    # 1. Verify AITrader marks closed TradFi positions cleanly and leaves open crypto unmarked
+    captured_payloads: list[dict] = []
+
+    def _fake_generate(self, system_instruction: str, user_payload_json: str, response_schema):
+        captured_payloads.append(json.loads(user_payload_json))
+        return ([], "gemini-3.8-flash", None)
+
+    monkeypatch.setattr(AITrader, "_generate_structured_sync", _fake_generate)
+    trader = AITrader(_make_settings(tmp_path))
+    await trader.run_trading_cycle(
+        portfolio_summary={"total_equity_usd": 10000.0, "cash_usd": 8000.0, "open_positions_count": 2, "daily_pnl_pct": 0.0, "circuit_breaker_active": False},
+        open_positions=[
+            {
+                "asset": "SPY", "asset_class": "INDICES", "side": "LONG",
+                "entry_price": 590.0, "current_price": 592.0, "margin_usd": 1000.0,
+                "leverage": 1.0, "stop_loss": 580.0, "initial_stop_loss": 580.0,
+                "take_profit": 620.0, "trailing_active": 0, "unrealized_pnl_usd": 3.39,
+                "opened_at": "2026-12-11T15:00:00+00:00", "market_open": False,
+            },
+            {
+                "asset": "BTC/USDT", "asset_class": "CRYPTO", "side": "LONG",
+                "entry_price": 90000.0, "current_price": 91000.0, "margin_usd": 1000.0,
+                "leverage": 1.0, "stop_loss": 87000.0, "initial_stop_loss": 87000.0,
+                "take_profit": 98000.0, "trailing_active": 0, "unrealized_pnl_usd": 11.11,
+                "opened_at": "2026-12-12T10:00:00+00:00", "market_open": True,
+            },
+        ],
+        shortlist=[],
+        recent_lessons=[],
+        eurusd_rate=1.09,
+    )
+    pos_spy, pos_btc = captured_payloads[0]["offene_positionen"]
+    assert pos_spy["market_open"] is False
+    assert pos_spy["status_hinweis"] == "[MARKT GESCHLOSSEN - KEINE SL/TP-ÄNDERUNG MÖGLICH]"
+    assert pos_btc["market_open"] is True
+    assert "status_hinweis" not in pos_btc
+
+    # 2. Verify TradingScheduler drops UPDATE_SL_TP for closed TradFi BEFORE process_ai_decisions
+    settings = _make_settings(tmp_path)
+    settings.x_shared_cache_path = tmp_path / "missing_cache.json"
+    db = Database(tmp_path / "tradfi_filter.db")
+    engine = TradingEngine(db, initial_capital_usd=10000.0)
+    market_data = MarketDataService(settings)
+    news_agg = NewsAggregator(db, settings)
+    analytics = AnalyticsService(db, engine, settings)
+
+    db.execute(
+        """
+        INSERT INTO positions (
+            asset, asset_class, side, status, entry_price, current_price,
+            quantity, margin_usd, leverage, notional_usd, stop_loss, take_profit,
+            liquidation_price, entry_fee_usd, entry_slippage_usd, confidence,
+            ai_reasoning, opened_at, initial_stop_loss, peak_favorable_price
+        ) VALUES ('SPY', 'INDICES', 'LONG', 'OPEN', 590.0, 592.0, 1.69, 1000.0, 1.0, 1000.0,
+                  580.0, 620.0, 100.0, 1.0, 0.2, 80, 'Weekend TradFi', '2026-12-11T15:00:00+00:00', 580.0, 592.0)
+        """
+    )
+
+    closed_snaps = {
+        "SPY": {
+            "asset": "SPY", "name": "S&P 500 ETF", "asset_class": "INDICES",
+            "price_usd": 592.0, "max_leverage": 5.0, "market_open": False,
+            "market_note": "Wochenende (geschlossen)", "earnings_blackout": False,
+            "change_1h_pct": 0.0, "change_24h_pct": 0.1,
+            "timeframes": {"1h": {"volume_ratio": 1.0, "rsi_14": 52.0, "atr_14": 4.0}, "15m": {}},
+        }
+    }
+
+    async def _fake_snaps():
+        market_data._latest_snapshots = closed_snaps
+        market_data._last_snapshot_at = "2026-12-12T14:00:00+00:00"
+        return closed_snaps
+
+    async def _fake_news():
+        return 0
+
+    class WeekendDummyAI:
+        async def run_trading_cycle(self, **kwargs):
+            # Also confirm scheduler passed status_hinweis down into run_trading_cycle
+            spy_pos = next(p for p in kwargs["open_positions"] if p["asset"] == "SPY")
+            assert spy_pos["market_open"] is False
+            assert spy_pos["market_status_note"] == "[MARKT GESCHLOSSEN - KEINE SL/TP-ÄNDERUNG MÖGLICH]"
+            return {
+                "decisions": [
+                    {
+                        "action": "UPDATE_SL_TP",
+                        "asset": "SPY",
+                        "margin_usd": 0.0,
+                        "leverage": 1.0,
+                        "stop_loss": 589.0,
+                        "take_profit": 625.0,
+                        "confidence": 80,
+                        "reasoning": "Should be dropped before execution",
+                    }
+                ],
+                "model_used": "gemini-3.8-flash",
+                "usage": {"input_tokens": 50, "output_tokens": 10, "thinking_tokens": 0, "cost_usd": 0.001, "cost_eur": 0.0009},
+            }
+
+    market_data.refresh_all_snapshots = _fake_snaps  # type: ignore[method-assign]
+    news_agg.refresh_news = _fake_news  # type: ignore[method-assign]
+    sched = TradingScheduler(
+        settings=settings,
+        db=db,
+        market_data=market_data,
+        news=news_agg,
+        engine=engine,
+        ai_trader=WeekendDummyAI(),  # type: ignore[arg-type]
+        analytics=analytics,
+    )
+
+    res = await sched.run_trading_cycle("MANUAL")
+    assert res["status"] == "COMPLETED"
+    assert res["rejected"] == []
+    assert res["executed"] == []
+    spy_after = db.get_open_positions()[0]
+    assert spy_after["stop_loss"] == 580.0
+    db.close()
+
+
+def test_v140_sharpe_ratio_14_day_threshold_and_annualization():
+    import math
+    from app.analytics import compute_sharpe_ratio
+
+    start = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
+    # 13 distinct days (even with multiple snapshots per day) -> must return "n/a (<14 Tage)"
+    snaps_13: list[dict] = []
+    eq = 1000.0
+    for d in range(13):
+        day_dt = start + timedelta(days=d)
+        eq *= 1.012 if d % 2 == 0 else 0.996
+        snaps_13.append({"timestamp": day_dt.isoformat(), "total_equity_usd": round(eq - 2.0, 2)})
+        snaps_13.append({"timestamp": (day_dt + timedelta(hours=6)).isoformat(), "total_equity_usd": round(eq, 2)})
+    assert compute_sharpe_ratio(snaps_13, [], is_crypto_only=True) == "n/a (<14 Tage)"
+    assert compute_sharpe_ratio(snaps_13, [], is_crypto_only=False) == "n/a (<14 Tage)"
+
+    # 14 distinct days -> must return annualized float using sqrt(365) vs sqrt(252)
+    snaps_14 = list(snaps_13) + [
+        {"timestamp": (start + timedelta(days=13)).isoformat(), "total_equity_usd": round(eq * 1.015, 2)}
+    ]
+    sharpe_crypto = compute_sharpe_ratio(snaps_14, [], is_crypto_only=True)
+    sharpe_multi = compute_sharpe_ratio(snaps_14, [], is_crypto_only=False)
+    assert isinstance(sharpe_crypto, float) and sharpe_crypto > 0
+    assert isinstance(sharpe_multi, float) and sharpe_multi > 0
+    assert sharpe_crypto / sharpe_multi == pytest.approx(math.sqrt(365.0 / 252.0), abs=0.02)
+
+
+def test_v140_whale_alert_bearish_exchange_inflow_annotation(tmp_path: Path):
+    from app.news import BEARISH_INFLOW_TAG, annotate_x_social_title
+
+    btc_inflow = annotate_x_social_title("1,500 #BTC transferred from unknown wallet to #Coinbase", "whale_alert")
+    eth_inflow = annotate_x_social_title("8,000 #ETH deposited to #Binance", "whale_alert")
+    sol_inflow = annotate_x_social_title("200,000 #SOL transferred from unknown wallet to #Kraken", "whale_alert")
+    assert btc_inflow.startswith(f"{BEARISH_INFLOW_TAG} ")
+    assert eth_inflow.startswith(f"{BEARISH_INFLOW_TAG} ")
+    assert sol_inflow.startswith(f"{BEARISH_INFLOW_TAG} ")
+
+    # Non-inflows (outflow, stablecoin, other username) must not be annotated
+    assert BEARISH_INFLOW_TAG not in annotate_x_social_title("1,500 #BTC transferred from #Coinbase to unknown wallet", "whale_alert")
+    assert BEARISH_INFLOW_TAG not in annotate_x_social_title("50,000,000 #USDT transferred from unknown wallet to #Binance", "whale_alert")
+    assert BEARISH_INFLOW_TAG not in annotate_x_social_title("1,500 #BTC transferred from unknown wallet to #Coinbase", "lookonchain")
+
+    # Shared cache reader also annotates unannotated whale_alert inflow entries
+    cache_file = tmp_path / "shared_cache.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "updated_at": "2026-12-14T12:00:00+00:00",
+                "items": [
+                    {
+                        "news_hash": "wa-btc-1",
+                        "title": "2,200 #BTC (200M USD) transferred from unknown wallet to #Coinbase",
+                        "source": "[X-SOCIAL | @whale_alert]",
+                        "url": "https://x.com/whale_alert/status/1",
+                        "matched_assets": ["BTC/USDT"],
+                        "published_at": "2026-12-14T11:55:00Z",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = _make_settings(tmp_path)
+    settings.x_shared_cache_path = cache_file
+    db = Database(tmp_path / "wa_cache.db")
+    agg = NewsAggregator(db, settings)
+    items = agg._read_shared_x_cache()
+    assert len(items) == 1
+    assert items[0]["title"].startswith(f"{BEARISH_INFLOW_TAG} ")
+    assert "BTC/USDT" in items[0]["matched_assets"]
+    db.close()
+
 

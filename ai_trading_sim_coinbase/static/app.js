@@ -339,7 +339,11 @@
     $("kpi-win-rate").textContent = `${Number(k.win_rate_pct || 0).toFixed(1)}%`;
     $("kpi-win-sub").textContent = `${k.winning_trades || 0} Siege / ${k.losing_trades || 0} Verluste (${k.total_trades || 0} Trades)`;
 
-    $("kpi-sharpe-dd").textContent = `${Number(k.sharpe_ratio || 0).toFixed(2)} / ${Number(k.max_drawdown_pct || 0).toFixed(2)}%`;
+    const sharpeDisplay =
+      typeof k.sharpe_ratio === "number" && Number.isFinite(k.sharpe_ratio)
+        ? k.sharpe_ratio.toFixed(2)
+        : String(k.sharpe_ratio || "n/a (<14 Tage)");
+    $("kpi-sharpe-dd").textContent = `${sharpeDisplay} / ${Number(k.max_drawdown_pct || 0).toFixed(2)}%`;
 
     const todayEur = Number(api.today_eur || 0);
     const monthEur = Number(api.month_eur || 0);

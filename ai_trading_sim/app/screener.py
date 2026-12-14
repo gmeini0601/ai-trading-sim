@@ -81,6 +81,8 @@ def build_shortlist(
 
         if is_open:
             triggers.append("OFFENE_POSITION")
+            if not market_open and snap.get("asset_class") in ("STOCKS", "INDICES", "COMMODITIES"):
+                triggers.append("[MARKT GESCHLOSSEN - KEINE SL/TP-ÄNDERUNG MÖGLICH]")
             score += 100.0
 
         news_list = unseen_news_by_asset.get(sym, [])

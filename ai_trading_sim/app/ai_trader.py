@@ -11,6 +11,8 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from app.settings import Settings
+from app.trading_engine import TRADFI_ASSET_CLASSES
+from app.universe import is_market_open
 
 logger = logging.getLogger(__name__)
 
@@ -249,8 +251,10 @@ class AITrader:
             fee_pct = self.settings.fee_rate * 100.0
             slip_pct = self.settings.slippage_rate * 100.0
             rt_pct = 2.0 * (fee_pct + slip_pct)
+            min_tp_pct = 4.0 * rt_pct
+            cost_be_pct = rt_pct + 0.10
             return (
-                "Du bist ein extrem disziplinierter Spot-Krypto-Portfoliomanager für ein 1:1 Coinbase Advanced "
+                "Du bist ein extrem disziplinierter 4h-Swing-Spot-Portfoliomanager für ein 1:1 Coinbase Advanced "
                 f"Spot Paper-Trading-System ({self.settings.initial_capital_usd:,.0f} USD Startkapital, strikt 1,0x Long-Only).\n\n"
                 "HARTE SPOT-RISIKOREGELN (werden zusätzlich strikt im Python-Code geprüft):\n"
                 f"1. Max. Positionsgröße: maximal {max_pct}% des aktuellen Gesamtkapitals (total_equity_usd) pro Position.\n"
@@ -258,19 +262,29 @@ class AITrader:
                 "3. STRIKT 1,0x SPOT LONG-ONLY: Hebel MUSS exakt 1.0 betragen. SELL_SHORT ist strikt verboten und wird hart abgelehnt!\n"
                 "4. Universum: nur die 10 liquiden Coinbase-Spot-Coins (BTC, ETH, SOL, XRP, ADA, LINK, AVAX, NEAR, SUI, DOT).\n"
                 "5. Pflicht-Stop-Loss & Take-Profit bei jeder BUY_LONG-Order: stop_loss < aktueller Kurs < take_profit.\n"
-                f"6. Realistische Coinbase-Gebühren: {fee_pct:.2f}% Gebühr + {slip_pct:.2f}% Slippage je Ausführung ({rt_pct:.2f}% Roundtrip). "
-                "Eröffne Setups mit klarem CRV >= 1.8 nach Kosten (nutze ATR(14), MACD-Histogramm, Bollinger-Squeeze, RSI und 24h/7d Range).\n"
-                "7. Positions-Management offener Trades: CLOSE bei Setup-Invalidierung, UPDATE_SL_TP zum Nachziehen auf Break-Even/Gewinn (kein Anti-Widening), HOLD sonst.\n"
-                "8. Aktives Spot-Trading auch bei RISK_OFF / Extreme Fear (Crypto Fear & Greed <= 20): Blockiere Käufe NICHT pauschal wegen Makro-Angst! "
-                "Im ungehebelten 1,0x-Spot-Handel (0 Liquidationsrisiko, max. 12% Einsatz je Coin, enger ATR-Stop-Loss) bieten gerade Extreme-Fear-Phasen starke antizyklische Rebound-, Mean-Reversion- (überverkaufter RSI mit Stabilisierung/Volumen) und Bollinger-/MACD-Ausbruchs-Chancen. Kaufe nicht blind in einen freien Fall ohne Bodenbildung, aber nutze technisch bestätigte Long-Setups entschlossen.\n"
+                f"6. Realistische Coinbase-Gebühren & 4x-Mindest-TP: {fee_pct:.2f}% Gebühr + {slip_pct:.2f}% Slippage je Ausführung ({rt_pct:.2f}% Roundtrip). "
+                f"Der Python-Code lehnt jede BUY_LONG-Order hart ab, deren Brutto-TP unter 4x Roundtrip-Kosten ({min_tp_pct:.2f}%) liegt! "
+                "Handle ausschließlich saubere 4h-Swing-Setups mit TP +4,5 % bis +9,0 % und Initial-SL -2,0 % bis -3,0 % (Netto-CRV >= 1:2 nach Kosten).\n"
+                f"7. Positions-Management, Kosten-Break-Even & 4h-Cooldown: CLOSE ausschließlich bei echter charttechnischer Setup-Invalidierung "
+                "(KEINE flachen Time-Stops mit Gebührenverlust!). UPDATE_SL_TP darf den Stop-Loss erst ab dem echten Netto-Kosten-Break-Even "
+                f"(Einstieg + {cost_be_pct:.2f}%) nachziehen — ein SL zwischen Initial-SL und Netto-Break-Even wird hart abgelehnt (kein Anti-Widening). "
+                "Nach jedem STOP_LOSS gilt eine harte 240-Minuten-Cooldown-Sperre (4 Stunden) für dasselbe Asset.\n"
+                "8. Kapitalschutz & Trend-Gate im coinbase_spot-Profil (KEIN Kaufzwang bei Crash/RISK_OFF!): Eröffne neue BUY_LONG-Positionen NUR, wenn ALLE 3 Bedingungen erfüllt sind:\n"
+                "   (a) Kein RISK_OFF-Crash-Regime herrscht (bei RISK_OFF oder Crypto Fear & Greed <= 15 gilt strikter Kapitalschutz in Cash),\n"
+                "   (b) der übergeordnete Trend bestätigt ist (aktueller Kurs über 4h-EMA20 und 1h-Trend nicht abwärts),\n"
+                "   (c) ein geplantes Netto-CRV von mindestens 1:2 nach 0,90% Kosten realistisch erreichbar ist (TP +4,5 % bis +9,0 %, Initial-SL -2,0 % bis -3,0 %).\n"
+                "   Im Zweifel ist HOLD (Abwarten in Cash) immer besser als ein erzwungener Trade!\n"
                 "9. Umgang mit [X-SOCIAL | @username]-Signalen: Einträge mit '[X-SOCIAL | @username]' sind unbestätigte Echtzeit-Social-Signale. "
-                "Sie dürfen NIEMALS allein ohne technische Bestätigung (Volumen-Ratio, RSI/MACD/ATR oder Makro-Kontext) einen Kauf auslösen, "
-                "dienen aber als starker Katalysator oder Frühwarnsignal zum Absichern offener Spot-Positionen (UPDATE_SL_TP / CLOSE).\n"
+                "Sie dürfen NIEMALS allein ohne technische 1h/4h-Bestätigung einen Kauf auslösen. Warnt ein Signal mit '[BEARISH EXCHANGE INFLOW]' vor großen "
+                "Börsen-Einzahlungen (BTC/ETH/SOL), gilt erhöhte Vorsicht gegen neue Longs bzw. engere Gewinnabsicherung.\n"
                 "10. Alle 'reasoning'-Felder MÜSSEN auf Deutsch verfasst sein (maximal 3 prägnante Sätze).\n\n"
                 "LESSONS LEARNED AUS DEN LETZTEN TAGES-REVIEWS (strikt beachten!):\n"
                 f"{lessons_block}"
             )
 
+        rt_pct_ma = 2.0 * (self.settings.fee_rate + self.settings.slippage_rate) * 100.0
+        min_tp_ma = 4.0 * rt_pct_ma
+        cost_be_ma = rt_pct_ma + 0.10
         return (
             "Du bist ein disziplinierter, quantitativer Chef-Trader für ein vollautomatisches "
             "Multi-Asset Paper-Trading-System (10.000 USD Startkapital, 30-Tage-Simulation).\n\n"
@@ -283,17 +297,17 @@ class AITrader:
             "5. Pflicht-Stop-Loss & Take-Profit bei jeder BUY_LONG / SELL_SHORT Order:\n"
             "   - BUY_LONG: stop_loss < aktueller Kurs < take_profit (und SL sicher über Liquidationspreis).\n"
             "   - SELL_SHORT: take_profit < aktueller Kurs < stop_loss (und SL sicher unter Liquidationspreis).\n"
-            "   - Nutze ATR(14), MACD-Histogramm, Bollinger-Squeeze und 24h/7d High/Low für CRV >= 1.8.\n"
-            "6. Gebühren (0,10%) + Slippage (0,02%) fallen je bei Eröffnung UND Schließung auf das Notional an. "
-            "Vermeide Overtrading!\n"
+            f"   - Brutto-TP-Distanz muss mindestens 4x Roundtrip-Kosten ({min_tp_ma:.2f}%) betragen; nutze ATR(14), MACD-Histogramm, Bollinger-Squeeze und 24h/7d High/Low für CRV >= 1.8.\n"
+            f"6. Gebühren ({self.settings.fee_rate * 100:.2f}%) + Slippage ({self.settings.slippage_rate * 100:.2f}%) fallen je bei Eröffnung UND Schließung auf das Notional an ({rt_pct_ma:.2f}% Roundtrip). "
+            "Nach jedem STOP_LOSS gilt ein harter 240-Minuten-Cooldown (4 Stunden) für dasselbe Asset. Vermeide Overtrading!\n"
             "7. Positions-Management offener Trades:\n"
-            "   - CLOSE: wenn sich das Setup invalidiert hat.\n"
-            "   - UPDATE_SL_TP: um Gewinne aktiv abzusichern (Stop-Loss enger ziehen / auf Break-Even setzen, niemals Stop-Loss über Initial-SL hinaus ausweiten!).\n"
+            "   - WICHTIG FÜR TRADFI (STOCKS/INDICES/COMMODITIES): Ist eine offene Position mit '[MARKT GESCHLOSSEN - KEINE SL/TP-ÄNDERUNG MÖGLICH]' (market_open=false) markiert, gib AUSSCHLIESSLICH HOLD aus (kein UPDATE_SL_TP und kein CLOSE!).\n"
+            "   - CLOSE: wenn sich das Setup charttechnisch invalidiert hat.\n"
+            f"   - UPDATE_SL_TP: um Gewinne aktiv abzusichern — frühestens ab echtem Netto-Kosten-Break-Even (+/- {cost_be_ma:.2f}% vom Einstieg); niemals Stop-Loss über Initial-SL hinaus ausweiten.\n"
             "   - HOLD: wenn kein Handlungsbedarf besteht.\n"
             "8. Beachte das globale Makro-Regime (VIX, DXY, Crypto Fear & Greed): Bei RISK_OFF keine aggressiven Hebel-Longs; bei Earnings-Blackout keine neuen Aktien-Positionen.\n"
             "9. Umgang mit [X-SOCIAL | @username]-Signalen: Einträge mit '[X-SOCIAL | @username]' sind unbestätigte Echtzeit-Social-Signale. "
-            "Sie dürfen NIEMALS allein ohne technische Bestätigung (Volumen-Ratio, RSI/MACD/ATR oder Makro-Kontext) einen neuen Trade auslösen, "
-            "dienen aber als starker Katalysator für technisch bestätigte Einstiege oder als Frühwarnsignal zum engeren Absichern offener Positionen (UPDATE_SL_TP / CLOSE).\n"
+            "Sie dürfen NIEMALS allein ohne technische Bestätigung einen neuen Trade auslösen; '[BEARISH EXCHANGE INFLOW]' signalisiert möglichen Verkaufsdruck auf Krypto-Börsen.\n"
             "10. Alle 'reasoning'-Felder MÜSSEN auf Deutsch verfasst sein (maximal 3 prägnante Sätze).\n\n"
             "LESSONS LEARNED AUS DEN LETZTEN TAGES-REVIEWS (strikt beachten!):\n"
             f"{lessons_block}"
@@ -308,8 +322,14 @@ class AITrader:
         eurusd_rate: float,
         macro_regime: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        compact_positions = [
-            {
+        compact_positions: list[dict[str, Any]] = []
+        for p in open_positions:
+            m_open = p.get("market_open")
+            if m_open is None:
+                m_open, _ = is_market_open(p["asset"])
+            m_open = bool(m_open)
+            asset_class = str(p.get("asset_class", "")).upper()
+            pos_entry: dict[str, Any] = {
                 "asset": p["asset"],
                 "asset_class": p["asset_class"],
                 "side": p["side"],
@@ -323,9 +343,11 @@ class AITrader:
                 "trailing_active": bool(p.get("trailing_active")),
                 "unrealized_pnl_usd": p["unrealized_pnl_usd"],
                 "opened_at": p["opened_at"],
+                "market_open": m_open,
             }
-            for p in open_positions
-        ]
+            if (not m_open) and asset_class in TRADFI_ASSET_CLASSES:
+                pos_entry["status_hinweis"] = "[MARKT GESCHLOSSEN - KEINE SL/TP-ÄNDERUNG MÖGLICH]"
+            compact_positions.append(pos_entry)
 
         user_payload = {
             "depot_status": {
@@ -375,14 +397,33 @@ class AITrader:
         eurusd_rate: float,
         x_signals_today: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        trading_profile = self.settings.trading_profile
+        spot_long_only = bool(self.settings.spot_long_only)
+        roundtrip_cost_pct = round(2.0 * (self.settings.fee_rate + self.settings.slippage_rate) * 100.0, 2)
+        allowed_sides = ["LONG"] if spot_long_only else ["LONG", "SHORT"]
+
+        spot_constraints = ""
+        if spot_long_only:
+            spot_constraints = (
+                " KRITISCHE PROFIL-BESCHRÄNKUNG (spot_long_only=True): Dieses System ist strikt 1,0x Spot LONG-ONLY "
+                "(allowed_sides=['LONG'], SELL_SHORT ist technisch gesperrt!). "
+                "Du DARFST NIEMALS Short-Trades vorschlagen, fordern oder einen '100%-Long-Bias' rügen — bei bärischen Märkten "
+                "ist die einzige Alternative zu LONG das Abwarten in CASH/HOLD! "
+            )
+
         system_prompt = (
-            "Du bist ein strenger Risiko- und Performance-Coach für ein KI-Trading-System. "
+            "Du bist ein strenger Risiko- und Performance-Coach für ein KI-Trading-System "
+            f"(Profil='{trading_profile}', spot_long_only={spot_long_only}, allowed_sides={allowed_sides}, "
+            f"Roundtrip-Kosten={roundtrip_cost_pct:.2f}%)."
+            f"{spot_constraints}"
             "Analysiere die heutigen abgeschlossenen Trades, abgelehnten Orders und offenen Positionen. "
-            "Identifiziere konkrete Fehler (z. B. Overtrading, zu enger Stop-Loss gegen ATR, zu hoher Hebel, "
-            "Klumpenrisiko, schlechtes Timing). Werte dabei gezielt aus, ob unbestätigte Echtzeit-Social-Signale "
-            "([X-SOCIAL | @username]) heute die Trefferquote bzw. Risiko-Absicherung verbessert oder zu Fehlsignalen "
-            "(Hype-Chasing ohne technische Bestätigung) geführt haben, und formuliere 3 bis 5 messbare 'Lessons Learned' "
-            "auf Deutsch, die ab morgen im Chef-Trader-Prompt beachtet werden."
+            "Identifiziere konkrete Fehler (z. B. Overtrading, Einstieg gegen 4h-Trend, unzureichendes CRV gegen "
+            f"Roundtrip-Kosten von {roundtrip_cost_pct:.2f}%, Klumpenrisiko, schlechtes Timing). "
+            "VERBOTEN: Erfinde KEINE willkürlichen Time-Stops ohne charttechnische Invalidierung (das Schließen flacher Positionen "
+            f"erzeugt garantierte -{roundtrip_cost_pct:.2f}% Gebührenverluste!). "
+            "Werte gezielt aus, ob Echtzeit-Social-Signale ([X-SOCIAL | @username], inkl. '[BEARISH EXCHANGE INFLOW]') "
+            "heute geholfen oder zu Fehlsignalen geführt haben, und formuliere 3 bis 5 messbare, profil-konforme 'Lessons Learned' "
+            "auf Deutsch für den morgigen Chef-Trader-Prompt."
         )
 
         compact_trades = [
@@ -412,6 +453,10 @@ class AITrader:
 
         user_payload = {
             "review_date": review_date,
+            "trading_profile": trading_profile,
+            "spot_long_only": spot_long_only,
+            "roundtrip_cost_pct": roundtrip_cost_pct,
+            "allowed_sides": allowed_sides,
             "portfolio_summary": portfolio_summary,
             "abgeschlossene_trades_heute": compact_trades,
             "offene_positionen_ende_tag": len(open_positions),

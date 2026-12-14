@@ -131,7 +131,7 @@ class HomeAssistantBridge:
                         "icon": "mdi:trophy-outline",
                         "friendly_name": f"{fp} Win-Rate",
                         "total_trades": kpis.get("total_trades", 0),
-                        "sharpe_ratio": kpis.get("sharpe_ratio", 0.0),
+                        "sharpe_ratio": kpis.get("sharpe_ratio", "n/a (<14 Tage)"),
                         "max_drawdown_pct": kpis.get("max_drawdown_pct", 0.0),
                     },
                 },

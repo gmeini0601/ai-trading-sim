@@ -2,6 +2,14 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim** werden in dieser Datei dokumentiert.
 
+## [1.4.0] - 2026-12-14
+
+### Hinzugefügt & Behoben
+- **Harte Python-Guardrails (`trading_engine.py`):** 4x-Roundtrip-Mindest-TP-Sperre, Kosten-Break-Even-Schutz bei `UPDATE_SL_TP` und `240-Minuten`-Asset-Cooldown nach `STOP_LOSS`.
+- **TradFi-Wochenend- & Off-Hours-Filter (`scheduler.py`, `screener.py`, `ai_trader.py`):** Markiert geschlossene `STOCKS`/`INDICES`/`COMMODITIES`-Positionen als `[MARKT GESCHLOSSEN - KEINE SL/TP-ÄNDERUNG MÖGLICH]` und verwirft `UPDATE_SL_TP` vor der Order-Ausführung.
+- **Daily-Review-Coach & Sharpe-Ratio (`ai_trader.py`, `analytics.py`, `app.js`):** Profil- und Kostenkontext (`trading_profile`, `spot_long_only`, `roundtrip_cost_pct`, `allowed_sides`) im Tages-Review; tägliche Sharpe-Ratio erst ab `14 Tagen` (sonst `"n/a (<14 Tage)"`).
+- **X-Social-Signalqualität & Reset (`news.py`, `main.py`, `config.yaml`):** Fokussierter Standard (`tier10k,whale_alert,lookonchain,glassnodealerts`), `[BEARISH EXCHANGE INFLOW]`-Tagging für Börsen-Einzahlungen und `POST /api/control/reset`.
+
 ## [1.3.3] - 2026-12-10
 
 ### Behoben & Geändert

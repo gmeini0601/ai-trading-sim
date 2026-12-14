@@ -2,6 +2,18 @@
 
 Alle wesentlichen Änderungen am Home Assistant Add-on **AI Trading Sim - Coinbase Spot** werden hier dokumentiert.
 
+## [1.4.0] - 2026-12-14
+
+### Geändert & Behoben
+- **Umbau auf 4h-Swing & Kapitalschutz (`profile.py`, `ai_trader.py`, `config.yaml`):**
+  - Entschärft Regel 8 (kein Kaufzwang bei `RISK_OFF`/`Extreme Fear`; Longs nur bei Trendbestätigung über 4h-EMA20 und Netto-CRV >= 1:2 im Zielbereich +4,5 % bis +9,0 % TP / -2,0 % bis -3,0 % SL).
+  - Neue Standardwerte: `risk_off_skip_empty: true`, `cycle_interval_minutes: 60`, `daily_api_cost_limit_eur: 0.80`.
+- **Harte Python-Guardrails (`trading_engine.py`):** 4x-Roundtrip-Mindest-TP-Sperre (`>= +3,60 %`), Kosten-Break-Even-Schutz (`+1,00 %`) bei KI-`UPDATE_SL_TP` und `240-Minuten`-Asset-Cooldown nach `STOP_LOSS`.
+- **Daily-Review-Coach, Sharpe-Ratio & X-Social (`ai_trader.py`, `analytics.py`, `news.py`, `main.py`):**
+  - Übergibt `spot_long_only` & `allowed_sides` an `run_daily_review()` (verhindert Short-Empfehlungen und schädliche Time-Stops).
+  - Tägliche Sharpe-Ratio (`sqrt(365)`) erst ab `14 Tagen` (sonst `"n/a (<14 Tage)"`).
+  - Fokussierte X-Accounts (`tier10k,whale_alert,lookonchain,glassnodealerts`), `[BEARISH EXCHANGE INFLOW]`-Warnung und `POST /api/control/reset`.
+
 ## [1.3.3] - 2026-12-10
 
 ### Behoben

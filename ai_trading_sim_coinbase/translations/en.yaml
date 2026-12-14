@@ -10,13 +10,13 @@ configuration:
     description: "Reasoning depth for the Spot Chief Trader (default: MEDIUM)."
   daily_api_cost_limit_eur:
     name: "Daily API Cost Limit (EUR)"
-    description: "Pauses AI calls for the remainder of the day when this cap is reached (default: 1.00 EUR)."
+    description: "Pauses AI calls for the remainder of the day when this cap is reached (default: 0.80 EUR)."
   initial_capital_usd:
     name: "Initial Virtual Capital (USD)"
     description: "Starting equity for the 1:1 Coinbase Advanced Spot simulation (default: 1,000 USD, max 12% per position)."
   cycle_interval_minutes:
     name: "Analysis Cycle Interval (Minutes)"
-    description: "Interval for market data, screener, and Chief Trader (default: 30 min, includes RISK_OFF AI skip)."
+    description: "Interval for market data, screener, and 4h-Swing Chief Trader (default: 60 min, includes RISK_OFF AI skip)."
   monitor_interval_seconds:
     name: "SL/TP Monitor Interval (Seconds)"
     description: "Check interval for open spot positions (60–120 seconds)."
@@ -49,13 +49,13 @@ configuration:
     description: "Maximum simultaneous Crypto Long positions (default: 5)."
   risk_off_skip_empty:
     name: "AI Cost-Saver on RISK_OFF / Extreme Fear (Scheduled Cycles)"
-    description: "Optional (default: off): Skips scheduled cycles with 0 open positions during RISK_OFF or Crypto Fear & Greed <= 15 (0.00 EUR AI cost). Manual cycles always run."
+    description: "Default: On — skips scheduled cycles with 0 open positions during RISK_OFF or Crypto Fear & Greed <= 15 (0.00 EUR AI cost). Manual cycles always run."
   x_bearer_token:
     name: "X (Twitter) Bearer Token (Optional — leave empty to use free /share cache)"
     description: "Leave empty to read [X-SOCIAL] signals for free from /share/ai_trading_sim_x_cache.json."
   x_accounts:
     name: "X (Twitter) Accounts (when using own token)"
-    description: "Handles polled in a single batched X API v2 request (without @)."
+    description: "Handles polled in a single batched X API v2 request (default: tier10k,whale_alert,lookonchain,glassnodealerts)."
   x_poll_interval_minutes:
     name: "X Poll Interval (Minutes)"
     description: "Minimum interval between X API v2 requests (default: 30 min)."

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -16,6 +17,22 @@ MAX_OPEN_POSITIONS = 5
 MAX_POSITION_EQUITY_PCT = 0.20
 DAILY_LOSS_LIMIT_PCT = -5.0
 CRYPTO_PROXY_STOCKS = {"MSTR", "COIN"}
+MIN_TP_ROUNDTRIP_MULTIPLIER = 4.0
+STOP_LOSS_COOLDOWN_MINUTES = 240
+TRADFI_ASSET_CLASSES = {"STOCKS", "INDICES", "COMMODITIES"}
+
+
+def _parse_utc_iso(raw: str | None) -> datetime | None:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def calc_unrealized_pnl(side: str, entry_price: float, current_price: float, quantity: float) -> float:
@@ -48,6 +65,7 @@ class TradingEngine:
         fee_rate: float = FEE_RATE,
         slippage_rate: float = SLIPPAGE_RATE,
         asset_map: dict[str, AssetSpec] | None = None,
+        stop_loss_cooldown_minutes: int = STOP_LOSS_COOLDOWN_MINUTES,
     ) -> None:
         self.db = db
         self.initial_capital_usd = initial_capital_usd
@@ -61,8 +79,34 @@ class TradingEngine:
         self.asset_map: dict[str, AssetSpec] = (
             asset_map if asset_map is not None else ASSET_MAP
         )
+        self.stop_loss_cooldown_minutes = max(0, int(stop_loss_cooldown_minutes))
         self._lock = asyncio.Lock()
         self.db.ensure_initial_state(initial_capital_usd)
+
+    def roundtrip_cost_rate(self) -> float:
+        return 2.0 * (self.fee_rate + self.slippage_rate)
+
+    def calc_cost_break_even_price(self, side: str, entry_price: float) -> float:
+        be_offset = self.roundtrip_cost_rate() + 0.001
+        if str(side).upper() == "LONG":
+            raw = entry_price * (1.0 + be_offset)
+        else:
+            raw = entry_price * (1.0 - be_offset)
+        return round_price(raw) or raw
+
+    def _get_last_stop_loss_time(self, asset: str) -> datetime | None:
+        candidates: list[datetime] = []
+        state_dt = _parse_utc_iso(self.db.get_state(f"stop_loss_cooldown:{asset}", ""))
+        if state_dt is not None:
+            candidates.append(state_dt)
+        trade_row = self.db.query_one(
+            "SELECT MAX(closed_at) AS last_sl FROM trades WHERE asset = ? AND close_reason = 'STOP_LOSS'",
+            (asset,),
+        )
+        trade_dt = _parse_utc_iso((trade_row or {}).get("last_sl"))
+        if trade_dt is not None:
+            candidates.append(trade_dt)
+        return max(candidates) if candidates else None
 
     def get_cash_usd(self) -> float:
         return float(
@@ -178,6 +222,15 @@ class TradingEngine:
             "UPDATE bot_state SET value = ?, updated_at = ? WHERE key = 'cash_usd'",
             (f"{new_cash:.6f}", now_iso),
         )
+        if close_reason == "STOP_LOSS":
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                (f"stop_loss_cooldown:{pos['asset']}", now_iso, now_iso),
+            )
         conn.execute(
             """
             UPDATE positions
@@ -314,6 +367,17 @@ class TradingEngine:
         if any(p["asset"] == asset for p in open_positions):
             return False, f"Position in {asset} ist bereits geöffnet (keine Doppelpositionen erlaubt).", {}
 
+        if self.stop_loss_cooldown_minutes > 0:
+            last_sl_dt = self._get_last_stop_loss_time(asset)
+            if last_sl_dt is not None:
+                elapsed_min = (now_utc - last_sl_dt).total_seconds() / 60.0
+                if 0.0 <= elapsed_min < float(self.stop_loss_cooldown_minutes):
+                    rem_min = int(math.ceil(float(self.stop_loss_cooldown_minutes) - elapsed_min))
+                    return False, (
+                        f"Stop-Loss-Cooldown aktiv für {asset}: Neue Position nach STOP_LOSS "
+                        f"für {self.stop_loss_cooldown_minutes} Min. gesperrt (noch {rem_min} Min. verbleibend)."
+                    ), {}
+
         snap = snapshots.get(asset)
         if not snap or not snap.get("price_usd") or float(snap["price_usd"]) <= 0:
             return False, f"Kein aktueller USD-Marktkurs für {asset} verfügbar.", {}
@@ -408,6 +472,15 @@ class TradingEngine:
         ok_sl, sl_err = self._validate_sl_tp_values(side, entry_price, liq_price, stop_loss, take_profit)
         if not ok_sl:
             return False, sl_err, {}
+
+        rt_rate = self.roundtrip_cost_rate()
+        min_tp_rate = MIN_TP_ROUNDTRIP_MULTIPLIER * rt_rate
+        tp_dist_rate = abs(take_profit - entry_price) / entry_price if entry_price > 0 else 0.0
+        if rt_rate > 0 and tp_dist_rate < min_tp_rate - 1e-9:
+            return False, (
+                f"Gebühren-Mindest-TP verletzt für {asset}: Geplante Brutto-TP-Distanz "
+                f"({tp_dist_rate * 100:.2f}%) liegt unter 4x Roundtrip-Kosten ({min_tp_rate * 100:.2f}%)."
+            ), {}
 
         atr_1h = ((snap.get("timeframes") or {}).get("1h") or {}).get("atr_14")
         atr_val = float(atr_1h) if atr_1h else None
@@ -566,6 +639,35 @@ class TradingEngine:
                             }
                         )
                         continue
+
+                    entry_px = float(target["entry_price"])
+                    cur_sl = float(target["stop_loss"])
+                    cost_be = self.calc_cost_break_even_price(target["side"], entry_px)
+                    if abs(new_sl - cur_sl) > 1e-6:
+                        if target["side"] == "LONG" and (init_sl + 1e-6) < new_sl < (cost_be - 1e-6):
+                            rejected.append(
+                                {
+                                    "action": "UPDATE_SL_TP",
+                                    "asset": asset,
+                                    "reason": (
+                                        f"Kosten-Break-Even-Schutz: Neuer LONG SL ({new_sl}) darf nicht zwischen "
+                                        f"Initial-SL ({init_sl}) und Netto-Break-Even ({cost_be}) liegen."
+                                    ),
+                                }
+                            )
+                            continue
+                        if target["side"] == "SHORT" and (cost_be + 1e-6) < new_sl < (init_sl - 1e-6):
+                            rejected.append(
+                                {
+                                    "action": "UPDATE_SL_TP",
+                                    "asset": asset,
+                                    "reason": (
+                                        f"Kosten-Break-Even-Schutz: Neuer SHORT SL ({new_sl}) darf nicht zwischen "
+                                        f"Initial-SL ({init_sl}) und Netto-Break-Even ({cost_be}) liegen."
+                                    ),
+                                }
+                            )
+                            continue
 
                     new_sl_r = round_price(new_sl) or new_sl
                     new_tp_r = round_price(new_tp) or new_tp
@@ -939,3 +1041,56 @@ class TradingEngine:
                 ),
             )
             return summary
+
+    async def reset_simulation(self, initial_capital_usd: float | None = None) -> dict[str, Any]:
+        """Reset all simulation tables, cooldowns, and bot_state cleanly to starting capital."""
+        async with self._lock:
+            cap = max(
+                100.0,
+                float(initial_capital_usd if initial_capital_usd is not None else self.initial_capital_usd),
+            )
+            self.initial_capital_usd = cap
+            now_iso = utc_now_iso()
+            today_utc = datetime.now(timezone.utc).date().isoformat()
+
+            with self.db.transaction() as conn:
+                for table in (
+                    "positions",
+                    "trades",
+                    "ai_cycles",
+                    "daily_reviews",
+                    "portfolio_snapshots",
+                    "x_api_calls",
+                    "seen_news",
+                ):
+                    conn.execute(f"DELETE FROM {table}")
+                try:
+                    conn.execute(
+                        "DELETE FROM sqlite_sequence WHERE name IN "
+                        "('positions', 'trades', 'ai_cycles', 'daily_reviews', 'portfolio_snapshots', 'x_api_calls')"
+                    )
+                except Exception:
+                    pass
+                conn.execute("DELETE FROM bot_state WHERE key LIKE 'stop_loss_cooldown:%'")
+                reset_state = {
+                    "cash_usd": f"{cap:.6f}",
+                    "initial_capital_usd": f"{cap:.6f}",
+                    "simulation_started_at": now_iso,
+                    "is_paused": "false",
+                    "circuit_breaker_date": "",
+                    "day_start_date": today_utc,
+                    "day_start_equity_usd": f"{cap:.6f}",
+                    "spy_start_price": "",
+                    "btc_start_price": "",
+                }
+                for k, v in reset_state.items():
+                    conn.execute(
+                        """
+                        INSERT INTO bot_state (key, value, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                        """,
+                        (k, v, now_iso),
+                    )
+            return self.get_portfolio_summary()
+

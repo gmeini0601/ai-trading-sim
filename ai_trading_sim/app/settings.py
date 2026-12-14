@@ -10,12 +10,9 @@ from typing import Any
 from dotenv import load_dotenv
 
 
-from app.profile import DEFAULT_TRADING_PROFILE
+from app.profile import DEFAULT_TRADING_PROFILE, PROFILE_DEFAULTS
 
-DEFAULT_X_ACCOUNTS = (
-    "tier10k,whale_alert,lookonchain,glassnodealerts,"
-    "elonmusk,saylor,VitalikButerin,brian_armstrong"
-)
+DEFAULT_X_ACCOUNTS = "tier10k,whale_alert,lookonchain,glassnodealerts"
 DEFAULT_X_SHARED_CACHE_PATH = "/share/ai_trading_sim_x_cache.json"
 
 
@@ -136,6 +133,7 @@ def load_settings() -> Settings:
     ).strip().lower()
     profile = "coinbase_spot" if "coinbase" in raw_profile else "multi_asset"
     is_coinbase = profile == "coinbase_spot"
+    p_def = PROFILE_DEFAULTS[profile]
 
     log_level = str(
         _pick(options, "log_level", "LOG_LEVEL", "info", str)
@@ -143,7 +141,7 @@ def load_settings() -> Settings:
     if log_level not in {"debug", "info", "warning", "error", "critical"}:
         log_level = "info"
 
-    default_thinking = "MEDIUM" if is_coinbase else "HIGH"
+    default_thinking = str(p_def["thinking_level"])
     thinking_level = str(
         _pick(options, "thinking_level", "THINKING_LEVEL", default_thinking, str)
     ).strip().upper()
@@ -162,7 +160,7 @@ def load_settings() -> Settings:
                 options,
                 "cycle_interval_minutes",
                 "CYCLE_INTERVAL_MINUTES",
-                30 if is_coinbase else 20,
+                int(p_def["cycle_interval_minutes"]),
                 int,
             ),
         ),
@@ -175,13 +173,13 @@ def load_settings() -> Settings:
                 options,
                 "shortlist_max_assets",
                 "SHORTLIST_MAX_ASSETS",
-                6 if is_coinbase else 8,
+                int(p_def["shortlist_max_assets"]),
                 int,
             ),
         ),
     )
 
-    default_exchange = "coinbase" if is_coinbase else "auto"
+    default_exchange = str(p_def["crypto_exchange"])
     crypto_exchange = str(
         _pick(options, "crypto_exchange", "CRYPTO_EXCHANGE", default_exchange, str)
     ).strip().lower()
@@ -196,7 +194,7 @@ def load_settings() -> Settings:
                 options,
                 "max_position_equity_pct",
                 "MAX_POSITION_EQUITY_PCT",
-                0.12 if is_coinbase else 0.20,
+                float(p_def["max_position_equity_pct"]),
                 float,
             ),
         ),
@@ -205,7 +203,7 @@ def load_settings() -> Settings:
         0.0,
         min(
             0.02,
-            _pick(options, "fee_rate", "FEE_RATE", 0.0040 if is_coinbase else 0.0010, float),
+            _pick(options, "fee_rate", "FEE_RATE", float(p_def["fee_rate"]), float),
         ),
     )
     slippage_rate = max(
@@ -216,7 +214,7 @@ def load_settings() -> Settings:
                 options,
                 "slippage_rate",
                 "SLIPPAGE_RATE",
-                0.0005 if is_coinbase else 0.0002,
+                float(p_def["slippage_rate"]),
                 float,
             ),
         ),
@@ -231,29 +229,35 @@ def load_settings() -> Settings:
         )
     ).strip() or DEFAULT_X_SHARED_CACHE_PATH
 
+    daily_limit_default = float(p_def["daily_api_cost_limit_eur"])
+    daily_limit_val = _pick(
+        options,
+        "daily_api_cost_limit_eur",
+        "DAILY_API_COST_LIMIT_EUR",
+        _pick(
+            options,
+            "max_daily_api_cost_eur",
+            "MAX_DAILY_API_COST_EUR",
+            daily_limit_default,
+            float,
+        ),
+        float,
+    )
+
     return Settings(
         gemini_api_key=str(_pick(options, "gemini_api_key", "GEMINI_API_KEY", "", str)).strip(),
         gemini_model=str(
             _pick(options, "gemini_model", "GEMINI_MODEL", "gemini-3.8-flash", str)
         ).strip(),
         thinking_level=thinking_level,
-        daily_api_cost_limit_eur=max(
-            0.05,
-            _pick(
-                options,
-                "daily_api_cost_limit_eur",
-                "DAILY_API_COST_LIMIT_EUR",
-                1.00 if is_coinbase else 1.50,
-                float,
-            ),
-        ),
+        daily_api_cost_limit_eur=max(0.05, daily_limit_val),
         initial_capital_usd=max(
             100.0,
             _pick(
                 options,
                 "initial_capital_usd",
                 "INITIAL_CAPITAL_USD",
-                1000.0 if is_coinbase else 10000.0,
+                float(p_def["initial_capital_usd"]),
                 float,
             ),
         ),
@@ -287,7 +291,7 @@ def load_settings() -> Settings:
                     options,
                     "max_same_class_positions",
                     "MAX_SAME_CLASS_POSITIONS",
-                    5 if is_coinbase else 2,
+                    int(p_def["max_same_class_positions"]),
                     int,
                 ),
             ),
@@ -300,7 +304,7 @@ def load_settings() -> Settings:
                     options,
                     "earnings_blackout_hours",
                     "EARNINGS_BLACKOUT_HOURS",
-                    0 if is_coinbase else 48,
+                    int(p_def["earnings_blackout_hours"]),
                     int,
                 ),
             ),
@@ -317,12 +321,14 @@ def load_settings() -> Settings:
             min(120, _pick(options, "x_poll_interval_minutes", "X_POLL_INTERVAL_MINUTES", 30, int)),
         ),
         trading_profile=profile,
-        spot_long_only=_pick_bool(options, "spot_long_only", "SPOT_LONG_ONLY", is_coinbase),
+        spot_long_only=_pick_bool(
+            options, "spot_long_only", "SPOT_LONG_ONLY", bool(p_def["spot_long_only"])
+        ),
         max_position_equity_pct=max_pos_pct,
         fee_rate=fee_rate,
         slippage_rate=slippage_rate,
         risk_off_skip_empty=_pick_bool(
-            options, "risk_off_skip_empty", "RISK_OFF_SKIP_EMPTY", False
+            options, "risk_off_skip_empty", "RISK_OFF_SKIP_EMPTY", bool(p_def["risk_off_skip_empty"])
         ),
         x_shared_cache_path=Path(x_cache_raw),
         ha_entity_prefix="ai_trading_sim_coinbase" if is_coinbase else "ai_trading_sim",

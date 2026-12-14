@@ -43,13 +43,15 @@ def test_coinbase_profile_and_universe_defaults(tmp_path: Path, monkeypatch: pyt
     assert s.trading_profile == "coinbase_spot"
     assert s.spot_long_only is True
     assert s.initial_capital_usd == 1000.0
-    assert s.cycle_interval_minutes == 30
+    assert s.cycle_interval_minutes == 60
+    assert s.daily_api_cost_limit_eur == pytest.approx(0.80)
     assert s.thinking_level == "MEDIUM"
     assert s.max_position_equity_pct == pytest.approx(0.12)
     assert s.fee_rate == pytest.approx(0.0040)
     assert s.slippage_rate == pytest.approx(0.0005)
     assert s.max_same_class_positions == 5
-    assert s.risk_off_skip_empty is False
+    assert s.risk_off_skip_empty is True
+    assert s.x_accounts == "tier10k,whale_alert,lookonchain,glassnodealerts"
     assert s.ha_entity_prefix == "ai_trading_sim_coinbase"
 
 
@@ -82,13 +84,15 @@ async def test_coinbase_spot_risk_rules_short_block_and_fees(tmp_path: Path, mon
         {"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 2.0, "stop_loss": 92.0, "take_profit": 118.0, "confidence": 85, "reasoning": "Leverage blocked"},
         {"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 125.0, "leverage": 1.0, "stop_loss": 92.0, "take_profit": 118.0, "confidence": 85, "reasoning": ">12% blocked"},
         {"action": "BUY_LONG", "asset": "NVDA", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 92.0, "take_profit": 118.0, "confidence": 85, "reasoning": "Not Coinbase"},
+        {"action": "BUY_LONG", "asset": "BTC/USDT", "margin_usd": 100.0, "leverage": 1.0, "stop_loss": 98.0, "take_profit": 102.5, "confidence": 85, "reasoning": "TP < 3.60%"},
     ]
     exe_b, rej_b = await engine.process_ai_decisions(bad_orders, snaps, cycle_id=1, now_utc=now_t)
     assert len(exe_b) == 0
-    assert len(rej_b) == 4
+    assert len(rej_b) == 5
     assert "SHORT" in rej_b[0]["reason"]
     assert "1.0x" in rej_b[1]["reason"]
     assert "12%" in rej_b[2]["reason"]
+    assert "Gebühren-Mindest-TP" in rej_b[4]["reason"]
 
     ok_orders = [
         {"action": "BUY_LONG", "asset": sym, "margin_usd": (120.0 if i == 0 else 115.0), "leverage": 1.0, "stop_loss": 92.0, "take_profit": 118.0, "confidence": 80, "reasoning": "1x Spot"}
@@ -181,7 +185,7 @@ async def test_coinbase_shared_x_cache_and_risk_off_skip(tmp_path: Path, monkeyp
     class DummyAI:
         async def run_trading_cycle(self, **_kwargs):
             ai_calls["n"] += 1
-            return {"decisions": [], "model_used": "gemini-3.1-pro-preview", "usage": {}}
+            return {"decisions": [], "model_used": "gemini-3.8-flash", "usage": {}}
 
     market_data.refresh_all_snapshots = _fake_snaps  # type: ignore[method-assign]
     agg.refresh_news = _fake_news  # type: ignore[method-assign]
@@ -196,20 +200,20 @@ async def test_coinbase_shared_x_cache_and_risk_off_skip(tmp_path: Path, monkeyp
         ai_trader=DummyAI(),  # type: ignore[arg-type]
         analytics=analytics,
     )
-    # 1. Default risk_off_skip_empty=False -> Gemini runs actively even in RISK_OFF + Extreme Fear
-    res_active = await sched.run_trading_cycle("SCHEDULED")
-    assert res_active["status"] == "COMPLETED"
-    assert ai_calls["n"] == 1
-
-    # 2. Opt-in risk_off_skip_empty=True -> SCHEDULED skips, MANUAL still runs
-    settings.risk_off_skip_empty = True
+    # 1. Default risk_off_skip_empty=True -> SCHEDULED skips in RISK_OFF, MANUAL still runs
     res_skip = await sched.run_trading_cycle("SCHEDULED")
     assert res_skip["status"] == "RISK_OFF_SKIP"
     assert res_skip["cost_eur"] == 0.0
-    assert ai_calls["n"] == 1
+    assert ai_calls["n"] == 0
 
     res_manual = await sched.run_trading_cycle("MANUAL")
     assert res_manual["status"] == "COMPLETED"
+    assert ai_calls["n"] == 1
+
+    # 2. Opt-out risk_off_skip_empty=False -> SCHEDULED runs actively
+    settings.risk_off_skip_empty = False
+    res_active = await sched.run_trading_cycle("SCHEDULED")
+    assert res_active["status"] == "COMPLETED"
     assert ai_calls["n"] == 2
     db.close()
 
@@ -253,22 +257,33 @@ def test_coinbase_config_exposes_gemini_api_key_in_options():
     opt_keys = list(cfg["options"].keys())
     assert opt_keys[0] == "gemini_api_key"
     assert "risk_off_skip_empty" in opt_keys
-    assert cfg["options"]["risk_off_skip_empty"] is False
+    assert cfg["options"]["risk_off_skip_empty"] is True
+    assert cfg["options"]["cycle_interval_minutes"] == 60
+    assert cfg["options"]["daily_api_cost_limit_eur"] == pytest.approx(0.80)
+    assert cfg["options"]["x_accounts"] == "tier10k,whale_alert,lookonchain,glassnodealerts"
     assert set(opt_keys) == set(cfg["schema"].keys())
 
 
-def test_coinbase_fastapi_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_coinbase_fastapi_endpoints_and_reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     import importlib
     import main as main_mod
     importlib.reload(main_mod)
 
+    # Seed artificial trade + state to verify clean reset
+    main_mod.db.set_state("cash_usd", "956.22")
+    main_mod.db.set_state("stop_loss_cooldown:ETH/USDT", "2026-12-14T20:00:00+00:00")
+    main_mod.db.execute(
+        "INSERT INTO trades (position_id, asset, asset_class, side, entry_price, exit_price, quantity, margin_usd, leverage, notional_usd, stop_loss, take_profit, gross_pnl_usd, fees_usd, slippage_usd, net_pnl_usd, return_on_margin_pct, close_reason, confidence, entry_reasoning, opened_at, closed_at) "
+        "VALUES (1, 'ETH/USDT', 'CRYPTO', 'LONG', 1500, 1450, 0.06, 95, 1, 95, 1460, 1580, -3.0, 0.8, 0.1, -3.9, -4.1, 'STOP_LOSS', 75, 'test', '2026-12-14T10:00:00+00:00', '2026-12-14T12:00:00+00:00')"
+    )
+
     with TestClient(main_mod.app) as client:
         h = client.get("/api/health").json()
-        assert h["version"] == "1.3.3"
+        assert h["version"] == "1.4.0"
         assert h["trading_profile"] == "coinbase_spot"
 
-        static_resp = client.get("/static/app.js?v=1.3.3")
+        static_resp = client.get("/static/app.js?v=1.4.0")
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
 
@@ -276,6 +291,19 @@ def test_coinbase_fastapi_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         assert dash["system"]["spot_long_only"] is True
         assert dash["system"]["universe_count"] == 10
         assert dash["summary"]["initial_capital_usd"] == 1000.0
+        assert dash["kpis"]["sharpe_ratio"] == "n/a (<14 Tage)"
+
+        bad_reset = client.post("/api/control/reset", json={"confirm": False})
+        assert bad_reset.status_code == 400
+
+        ok_reset = client.post("/api/control/reset", json={"confirm": True})
+        assert ok_reset.status_code == 200
+        res_data = ok_reset.json()
+        assert res_data["status"] == "RESET"
+        assert res_data["summary"]["cash_usd"] == 1000.0
+        assert res_data["summary"]["total_equity_usd"] == 1000.0
+        assert main_mod.db.get_all_trades() == []
+        assert main_mod.db.get_state("stop_loss_cooldown:ETH/USDT") is None
 
         uni = client.get("/api/universe").json()
         assert len(uni["assets"]) == 10

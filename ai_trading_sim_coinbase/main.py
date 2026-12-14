@@ -22,7 +22,7 @@ from app.settings import configure_logging, load_settings
 from app.trading_engine import TradingEngine, calc_unrealized_pnl
 from app.universe import ASSET_MAP, ASSET_UNIVERSE
 
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.4.0"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
@@ -63,6 +63,10 @@ scheduler = TradingScheduler(
 class UpdateSlTpRequest(BaseModel):
     stop_loss: float = Field(gt=0)
     take_profit: float = Field(gt=0)
+
+
+class ResetSimulationRequest(BaseModel):
+    confirm: bool = False
 
 
 @asynccontextmanager
@@ -374,6 +378,33 @@ async def trigger_cycle() -> dict[str, Any]:
 @app.post("/api/control/run-review")
 async def trigger_review() -> dict[str, Any]:
     return await scheduler.run_daily_review()
+
+
+@app.post("/api/control/reset")
+async def reset_simulation(body: ResetSimulationRequest) -> dict[str, Any]:
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="Reset erfordert confirm=true.")
+    if scheduler.is_cycle_running:
+        raise HTTPException(status_code=409, detail="Ein KI-Zyklus läuft bereits.")
+
+    summary = await trading_engine.reset_simulation(settings.initial_capital_usd)
+    spots = {
+        sym: float(s["price_usd"])
+        for sym, s in market_data.latest_snapshots.items()
+        if s.get("price_usd")
+    }
+    await trading_engine.record_portfolio_snapshot(spots)
+    await scheduler.sync_ha_sensors(spots)
+    logger.warning(
+        "Simulation (%s) sauber auf %.2f USD zurückgesetzt.",
+        settings.trading_profile,
+        settings.initial_capital_usd,
+    )
+    return {
+        "status": "RESET",
+        "trading_profile": settings.trading_profile,
+        "summary": summary,
+    }
 
 
 @app.get("/api/export/trades.csv")

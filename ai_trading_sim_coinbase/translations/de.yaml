@@ -10,13 +10,13 @@ configuration:
     description: "Denktiefe für den Spot-Chef-Trader (Standard: MEDIUM zur Kostenoptimierung)."
   daily_api_cost_limit_eur:
     name: "Tages-API-Kostenlimit (EUR)"
-    description: "Pausiert KI-Zyklen für den Rest des Tages bei Erreichen dieses Budgets (Standard: 1,00 €)."
+    description: "Pausiert KI-Zyklen für den Rest des Tages bei Erreichen dieses Budgets (Standard: 0,80 €)."
   initial_capital_usd:
     name: "Virtuelles Startkapital (USD)"
     description: "Startkapital für die 1:1 Coinbase Advanced Spot Simulation (Standard: 1.000 USD, max. 12% = 120 USD je Position)."
   cycle_interval_minutes:
     name: "Analyse-Intervall (Minuten)"
-    description: "Intervall für Marktdaten, Screener und Chef-Trader (Standard: 30 Min., inkl. RISK_OFF KI-Sparmodus)."
+    description: "Intervall für Marktdaten, Screener und 4h-Swing-Chef-Trader (Standard: 60 Min., inkl. RISK_OFF KI-Sparmodus)."
   monitor_interval_seconds:
     name: "SL/TP-Monitor-Intervall (Sekunden)"
     description: "Prüfintervall für offene Spot-Positionen (60–120 Sekunden)."
@@ -49,13 +49,13 @@ configuration:
     description: "Erlaubte gleichzeitige Krypto-Long-Positionen im reinen Spot-Universum (Standard: 5)."
   risk_off_skip_empty:
     name: "KI-Sparmodus bei RISK_OFF / Extreme Fear (geplante Zyklen)"
-    description: "Optional (Standard: Aus): Überspringt geplante Zyklen ohne offene Positionen bei RISK_OFF oder Crypto Fear & Greed <= 15 (0,00 € KI-Kosten). Manuelle Zyklen laufen immer."
+    description: "Standard: Ein — überspringt geplante Zyklen ohne offene Positionen bei RISK_OFF oder Crypto Fear & Greed <= 15 (0,00 € KI-Kosten). Manuelle Zyklen laufen immer."
   x_bearer_token:
     name: "X (Twitter) Bearer Token (optional — leer lassen für kostenlosen /share-Cache!)"
     description: "Leer lassen, um automatisch kostenlos die Signale aus /share/ai_trading_sim_x_cache.json der Haupt-Instanz mitzulesen."
   x_accounts:
     name: "X (Twitter) Accounts (falls eigenes Token gesetzt)"
-    description: "Konten für eigene X API v2 Abfrage (Standard: tier10k,whale_alert,lookonchain,glassnodealerts,...)."
+    description: "Konten für eigene X API v2 Abfrage (Standard: tier10k,whale_alert,lookonchain,glassnodealerts)."
   x_poll_interval_minutes:
     name: "X Abfrage-Intervall (Minuten)"
     description: "Mindestabstand zwischen eigenen X-API-Abrufen (Standard: 30 Min.)."

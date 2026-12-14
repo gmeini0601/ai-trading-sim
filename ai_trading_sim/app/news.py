@@ -157,6 +157,31 @@ def _extract_x_username_from_tag(source: str) -> str:
     return ""
 
 
+BEARISH_INFLOW_TAG = "[BEARISH EXCHANGE INFLOW]"
+_INFLOW_ASSETS_RE = re.compile(r"\b(btc|bitcoin|eth|ethereum|sol|solana)\b", re.IGNORECASE)
+_INFLOW_DEST_RE = re.compile(
+    r"(?:\bto\s+#?(?:coinbase|binance|kraken|bitfinex|okx|bybit|bitstamp|gemini|robinhood|upbit|kucoin|bitget|htx|huobi|crypto\.com|gate\.?io|exchange)\b"
+    r"|\bdeposited?\s+(?:to|on|into|at)\s+#?(?:coinbase|binance|kraken|bitfinex|okx|bybit|bitstamp|gemini|exchange)\b)",
+    re.IGNORECASE,
+)
+
+
+def is_bearish_whale_exchange_inflow(text: str, username: str) -> bool:
+    if str(username or "").strip().lstrip("@").lower() != "whale_alert":
+        return False
+    raw = str(text or "")
+    return bool(_INFLOW_ASSETS_RE.search(raw) and _INFLOW_DEST_RE.search(raw))
+
+
+def annotate_x_social_title(text: str, username: str) -> str:
+    clean = str(text or "").strip()
+    if not clean:
+        return clean
+    if is_bearish_whale_exchange_inflow(clean, username) and BEARISH_INFLOW_TAG not in clean:
+        return f"{BEARISH_INFLOW_TAG} {clean}"
+    return clean
+
+
 def match_assets_for_x_post(
     text: str,
     username: str,
@@ -496,15 +521,16 @@ class NewsAggregator:
                 if not title or not source.startswith("[X-SOCIAL |"):
                     continue
                 username = _extract_x_username_from_tag(source)
+                annotated_title = annotate_x_social_title(title, username)
                 matched = match_assets_for_x_post(
-                    title,
+                    annotated_title,
                     username,
                     allowed_symbols=self._allowed_symbols,
                 )
                 items.append(
                     {
                         "news_hash": str(row.get("news_hash") or compute_news_hash(title)),
-                        "title": title[:300],
+                        "title": annotated_title[:300],
                         "source": source,
                         "url": str(row.get("url") or "https://x.com")[:500],
                         "matched_assets": matched,
@@ -668,6 +694,7 @@ class NewsAggregator:
                     or KNOWN_X_AUTHOR_IDS_FALLBACK.get(author_id)
                     or ""
                 )
+                annotated_text = annotate_x_social_title(clean_text, resolved_username)
                 tag_name = resolved_username or (f"id_{author_id}" if author_id else "unknown")
                 matched_all = match_assets_for_x_post(clean_text, resolved_username)
                 matched_local = [sym for sym in matched_all if sym in self._allowed_symbols]
@@ -683,7 +710,7 @@ class NewsAggregator:
                 shared_cache_items.append(
                     {
                         "news_hash": news_hash,
-                        "title": clean_text[:300],
+                        "title": annotated_text[:300],
                         "source": source_tag,
                         "url": url[:500],
                         "matched_assets": matched_all,
@@ -693,7 +720,7 @@ class NewsAggregator:
                 local_items.append(
                     {
                         "news_hash": news_hash,
-                        "title": clean_text[:300],
+                        "title": annotated_text[:300],
                         "source": source_tag,
                         "url": url[:500],
                         "matched_assets": matched_local,

@@ -2,6 +2,16 @@
 
 Alle wesentlichen Änderungen an den Home Assistant Add-ons **AI Trading Sim** (`ai_trading_sim/`) und **AI Trading Sim - Coinbase Spot** (`ai_trading_sim_coinbase/`) werden hier dokumentiert.
 
+## [1.4.0] - 2026-12-14
+- **Harte Python-Guardrails (`trading_engine.py`):**
+  - **4x-Roundtrip-Mindest-TP-Sperre:** Neue `BUY_LONG`/`SELL_SHORT`-Orders mit Brutto-TP-Distanz `< 4 * 2 * (fee_rate + slippage_rate)` (z. B. `< +3,60 %` bei Coinbase Spot) werden hart abgelehnt.
+  - **Kosten-Break-Even-Schutz bei `UPDATE_SL_TP`:** Verhindert das Nachziehen des Stop-Loss durch die KI zwischen Initial-SL und Netto-Break-Even (`entry_price * (1 +/- (2*(fee+slip)+0.001))`).
+  - **4-Stunden-Cooldown nach `STOP_LOSS`:** Speichert je Symbol den letzten `STOP_LOSS`-Zeitstempel in `bot_state` und blockiert Re-Entries auf demselben Asset für `240 Min.`.
+- **TradFi-Wochenend- & Off-Hours-Filter (`scheduler.py`, `screener.py`, `ai_trader.py`):** Geschlossene `STOCKS`/`INDICES`/`COMMODITIES`-Positionen werden im KI-Prompt klar mit `[MARKT GESCHLOSSEN - KEINE SL/TP-ÄNDERUNG MÖGLICH]` markiert und `UPDATE_SL_TP`-Aufrufe bei geschlossenem Markt vor Ausführung verworfen.
+- **Coinbase-Spot 4h-Swing & Kapitalschutz (`profile.py`, `ai_trader.py`, `config.yaml`):** Entschärft Regel 8 (kein Kaufzwang bei `RISK_OFF`/`Extreme Fear`; 4h-EMA20/1h-Trendbestätigung & Netto-CRV >= 1:2 im Zielbereich +4,5 % bis +9,0 % TP / -2,0 % bis -3,0 % SL) und setzt Coinbase-Defaults auf `risk_off_skip_empty: true`, `cycle_interval_minutes: 60`, `daily_api_cost_limit_eur: 0.80`.
+- **Daily-Review-Coach & Sharpe-Ratio (`ai_trader.py`, `analytics.py`, `app.js`):** Übergibt `trading_profile`, `spot_long_only`, `roundtrip_cost_pct` und `allowed_sides` an `run_daily_review()` (verbietet Short-Vorschläge bei Spot-Long-Only sowie erfundene Time-Stops). Die Sharpe-Ratio wird erst ab mindestens `14 Tagen` auf Basis täglicher Renditen (`sqrt(365)` bzw. `sqrt(252)`) berechnet und darunter als `"n/a (<14 Tage)"` angezeigt.
+- **X-Social-Rauschen & Simulation-Reset (`news.py`, `main.py`, `config.yaml`):** Reduziert Standard-Accounts auf `"tier10k,whale_alert,lookonchain,glassnodealerts"`, markiert Börsen-Einzahlungen von `@whale_alert` als `[BEARISH EXCHANGE INFLOW]` und ergänzt `POST /api/control/reset`.
+
 ## [1.3.3] - 2026-12-10
 - **Aktiver Gemini-Modell-Standard & Fallback (`gemini-3.8-flash`):** Stellt den Standard in `config.yaml`, `settings.py`, `.env.example` und der Fallback-Kette in `ai_trader.py` auf `gemini-3.8-flash` (mit Sekundär-Fallback `gemini-2.5-flash`) um und bricht bei `404`/`NOT_FOUND` sofort zum nächsten Modell durch, sodass veraltete Modell-IDs (`gemini-3.1-pro-preview`, `gemini-2.5-pro`, `gemini-pro-latest`) keine Zyklen mehr blockieren.
 
